@@ -7,7 +7,13 @@ vi.mock("./mcp-client.js", () => ({
   callToolJson: (...args: unknown[]) => callToolJson(...args),
 }));
 
-import { claimNextJob, claimSpecificJob, getJobStatus, releaseJobToQueue } from "./jobs.js";
+import {
+  claimNextJob,
+  claimNextRunnableJob,
+  claimSpecificJob,
+  getJobStatus,
+  releaseJobToQueue,
+} from "./jobs.js";
 
 const job = {
   id: "job-12345678",
@@ -51,6 +57,36 @@ describe("claim and release", () => {
       modelGateway: null,
       delegation: null,
     });
+  });
+
+  it("claims a CI workflow job even when no model runner is available", async () => {
+    const ciJob = { ...job, runner: "claude_cli", job_kind: "projectm_workflow" };
+    callToolJson.mockResolvedValue({ job: ciJob });
+    const bundle = await claimNextRunnableJob({} as never, "agent-1", false);
+    expect(bundle?.job.id).toBe(ciJob.id);
+    expect(callToolJson).not.toHaveBeenCalledWith(
+      expect.anything(),
+      "releaseAgentJob",
+      expect.anything(),
+    );
+  });
+
+  it("puts a coding job straight back when no model runner is available", async () => {
+    callToolJson.mockImplementation(async (_client: unknown, name: string) =>
+      name === "claimNextAgentJob" ? { job } : {},
+    );
+    await expect(claimNextRunnableJob({} as never, "agent-1", false)).resolves.toBeNull();
+    expect(callToolJson).toHaveBeenCalledWith(expect.anything(), "releaseAgentJob", {
+      jobId: job.id,
+      agentKey: "agent-1",
+    });
+  });
+
+  it("keeps a coding job when a runner is available", async () => {
+    callToolJson.mockResolvedValue({ job });
+    const bundle = await claimNextRunnableJob({} as never, "agent-1", true);
+    expect(bundle?.job.id).toBe(job.id);
+    expect(callToolJson).toHaveBeenCalledTimes(1);
   });
 
   it("propagates a claim tool failure", async () => {

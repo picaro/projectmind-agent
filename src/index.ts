@@ -10,7 +10,12 @@ import {
   sleep,
 } from "./machine.js";
 import { connectMcpClient, callToolJson, isMcpAuthRejectedError } from "./mcp-client.js";
-import { claimNextJob, claimSpecificJob, executeClaimedJob, hasAnyAvailableRunner } from "./jobs.js";
+import {
+  claimNextRunnableJob,
+  claimSpecificJob,
+  executeClaimedJob,
+  hasAnyAvailableRunner,
+} from "./jobs.js";
 import { syncGlobalCooldowns } from "./provider-pacing.js";
 import { getClaudeUsageSnapshot } from "./claude-usage.js";
 import { readLlmUsageMeta } from "./llm-stats.js";
@@ -650,93 +655,90 @@ async function main(): Promise<void> {
           console.log(`Polling for jobs… (#${pollCount})`);
         }
 
-        // Pre-claim gate: skip claiming if all runners are in cooldown/disabled.
+        // With every runner in cooldown/disabled the host still claims: the
+        // server then hands out only CI workflow jobs (scripts, no model), so
+        // one cooled-down runner no longer stops this machine's CI too.
         // Claiming is not a safe side channel for cooldown sync — that happens on heartbeat.
         const runnersReady = await hasAnyAvailableRunner();
-        if (!runnersReady) {
-          emptyClaims += 1;
-          // Log once every 12 polls to avoid spam.
-          if (pollCount === 1 || pollCount % 12 === 0) {
-            console.log("All runners in cooldown/disabled — skipping claim attempt");
+        if (!runnersReady && (pollCount === 1 || pollCount % 12 === 0)) {
+          console.log("All runners in cooldown/disabled — claiming CI workflow jobs only");
+        }
+        const claimed = await claimNextRunnableJob(client, info.agentKey, runnersReady);
+        emptyClaims = claimed ? 0 : emptyClaims + 1;
+        if (claimed) {
+          const {
+            job,
+            taskWorkspace,
+            repository,
+            managedWorkspace,
+            gitCredentials,
+            modelGateway,
+          } = claimed;
+          runState.busy = true;
+          if (continuousTests.isRunning()) {
+            console.log("User job arrived — stopping the idle-time test run first");
+            await continuousTests.preemptForUserJob();
           }
-        } else {
-          const claimed = await claimNextJob(client, info.agentKey);
-          emptyClaims = claimed ? 0 : emptyClaims + 1;
-          if (claimed) {
-            const {
-              job,
-              taskWorkspace,
-              repository,
-              managedWorkspace,
-              gitCredentials,
-              modelGateway,
-            } = claimed;
-            runState.busy = true;
-            if (continuousTests.isRunning()) {
-              console.log("User job arrived — stopping the idle-time test run first");
-              await continuousTests.preemptForUserJob();
+          recordProjectWorkspace({
+            projectId: job.project_id,
+            projectSlug: managedWorkspace?.projectSlug ?? null,
+            localDirectory:
+              taskWorkspace?.baseLocalPath || managedWorkspace?.localPath || job.local_directory,
+          });
+          console.log("─".repeat(60));
+          console.log(
+            `Claimed job ${job.id}\n` +
+              `  runner=${job.runner}\n` +
+              `  task=${job.task_id}\n` +
+              `  cwd=${job.local_directory}\n` +
+              `  promptChars=${job.prompt?.length ?? 0}` +
+              (taskWorkspace ? `\n  taskWorkspace=${taskWorkspace.status}` : ""),
+          );
+          console.log("─".repeat(60));
+          try {
+            if (isProjectmWorkflowJob(job)) {
+              await runProjectmWorkflowJob(client, job, info.agentKey, claimed.projectmWorkflow);
+            } else {
+              await executeClaimedJob(
+                client,
+                job,
+                info.agentKey,
+                taskWorkspace,
+                repository,
+                managedWorkspace,
+                gitCredentials,
+                modelGateway,
+                {
+                  delegation: claimed.delegation,
+                  mcp: { url: mcpUrl.href, apiKey },
+                  gitIdentity: claimed.gitIdentity,
+                },
+              );
             }
-            recordProjectWorkspace({
-              projectId: job.project_id,
-              projectSlug: managedWorkspace?.projectSlug ?? null,
-              localDirectory:
-                taskWorkspace?.baseLocalPath || managedWorkspace?.localPath || job.local_directory,
-            });
-            console.log("─".repeat(60));
-            console.log(
-              `Claimed job ${job.id}\n` +
-                `  runner=${job.runner}\n` +
-                `  task=${job.task_id}\n` +
-                `  cwd=${job.local_directory}\n` +
-                `  promptChars=${job.prompt?.length ?? 0}` +
-                (taskWorkspace ? `\n  taskWorkspace=${taskWorkspace.status}` : ""),
-            );
-            console.log("─".repeat(60));
+            console.log(`Job ${job.id} finished OK.`);
+          } catch (err) {
+            const errMsg = err instanceof Error ? err.message : String(err);
+            console.error(`Job ${job.id} unhandled error:`, errMsg);
             try {
-              if (isProjectmWorkflowJob(job)) {
-                await runProjectmWorkflowJob(client, job, info.agentKey, claimed.projectmWorkflow);
-              } else {
-                await executeClaimedJob(
-                  client,
-                  job,
-                  info.agentKey,
-                  taskWorkspace,
-                  repository,
-                  managedWorkspace,
-                  gitCredentials,
-                  modelGateway,
-                  {
-                    delegation: claimed.delegation,
-                    mcp: { url: mcpUrl.href, apiKey },
-                    gitIdentity: claimed.gitIdentity,
-                  },
-                );
-              }
-              console.log(`Job ${job.id} finished OK.`);
-            } catch (err) {
-              const errMsg = err instanceof Error ? err.message : String(err);
-              console.error(`Job ${job.id} unhandled error:`, errMsg);
-              try {
-                await callToolJson(client, "appendAgentJobEvent", {
-                  jobId: job.id,
-                  agentKey: info.agentKey,
-                  message: `Worker unhandled error: ${errMsg}`,
-                  kind: "error",
-                });
-                await callToolJson(client, "completeAgentJob", {
-                  jobId: job.id,
-                  agentKey: info.agentKey,
-                  status: "failed",
-                  error: errMsg,
-                  updateTask: false,
-                });
-              } catch (reportErr) {
-                console.error(`Failed to report job ${job.id} error to server:`, reportErr);
-              }
-            } finally {
-              runState.busy = false;
-              console.log("Ready for next job.");
+              await callToolJson(client, "appendAgentJobEvent", {
+                jobId: job.id,
+                agentKey: info.agentKey,
+                message: `Worker unhandled error: ${errMsg}`,
+                kind: "error",
+              });
+              await callToolJson(client, "completeAgentJob", {
+                jobId: job.id,
+                agentKey: info.agentKey,
+                status: "failed",
+                error: errMsg,
+                updateTask: false,
+              });
+            } catch (reportErr) {
+              console.error(`Failed to report job ${job.id} error to server:`, reportErr);
             }
+          } finally {
+            runState.busy = false;
+            console.log("Ready for next job.");
           }
         }
 

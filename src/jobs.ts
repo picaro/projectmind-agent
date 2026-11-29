@@ -74,6 +74,7 @@ import {
   shouldAbortAfterRenewFailures,
   isFatalLeaseRenewError,
 } from "./lease-keepalive.js";
+import { isProjectmWorkflowJob } from "./projectm-workflow.js";
 
 export type ClaimedJob = {
   id: string;
@@ -278,6 +279,27 @@ export async function claimSpecificJob(
     jobId,
   });
   return hydrateClaimedJob(payload);
+}
+
+/**
+ * Claim the next job this host can run right now. With no model runner
+ * available the host still claims: the server then hands out only CI workflow
+ * jobs, which run scripts, not a model. If anything else comes back anyway
+ * (the server thinks a runner is usable that this host does not have), put it
+ * straight back so it can run elsewhere.
+ */
+export async function claimNextRunnableJob(
+  client: Client,
+  agentKey: string,
+  runnersReady: boolean,
+): Promise<ClaimedJobBundle | null> {
+  const claimed = await claimNextJob(client, agentKey);
+  if (!claimed || runnersReady || isProjectmWorkflowJob(claimed.job)) return claimed;
+  console.log(
+    `[job ${claimed.job.id.slice(0, 8)}] No runner available for a non-CI job — releasing it back to the queue`,
+  );
+  await releaseJobToQueue(client, claimed.job.id, agentKey);
+  return null;
 }
 
 /**
