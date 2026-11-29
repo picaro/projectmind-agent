@@ -19,6 +19,8 @@ import {
   awaitBeforeInvoke,
   formatPacingLog,
   formatSkippedLog,
+  isInCooldown,
+  isProviderDisabled,
   planAttempts,
   recordInvoke,
   recordRateLimit,
@@ -307,11 +309,22 @@ export async function claimNextRunnableJob(
  * (not in cooldown and not disabled) based on the locally-synced pacing state.
  * Call this BEFORE claimNextJob to avoid wasting a claim on a job we can't run.
  * Do not call claimNextJob just to refresh cooldowns — sync those from heartbeat.
+ *
+ * Pre-claim there is no gateway grant, so `llm_api` is excluded. Gateway-only
+ * configs (e.g. `IMEMORY_DEFAULT_RUNNER=llm_api` with no local CLIs) still return
+ * true when `llm_api` is not disabled/cooling down, so claims that mint a grant
+ * can proceed; execute releases back to the queue if the claim has no grant.
  */
 export async function hasAnyAvailableRunner(): Promise<boolean> {
-  const rawAttempts = await resolveRunnerAttempts("auto");
-  const { available } = planAttempts(rawAttempts as ProviderName[], { rotate: false });
-  return available.length > 0;
+  const resolved = await resolveRunnerAttempts("auto", undefined, { hasGrant: false });
+  const withoutGateway = dropUngrantedGatewayRunner(resolved, false, { keepLonePin: false });
+  const { available } = planAttempts(withoutGateway as ProviderName[], { rotate: false });
+  if (available.length > 0) return true;
+
+  // Gateway-only: allow claim when llm_api would be first with a grant and is runnable.
+  if (!resolved.includes("llm_api")) return false;
+  if (isProviderDisabled("llm_api") || isInCooldown("llm_api")) return false;
+  return true;
 }
 
 /**
@@ -947,9 +960,12 @@ export async function executeClaimedJob(
       const requested = job.runner || "auto";
       const hardRule = Boolean(job.hard_rule || improvementContract?.hardRule);
       const hasGrant = Boolean(modelGateway?.token);
+      // Soft llm_api-only without a grant → empty attempts → release to queue.
+      // Hard-rule llm_api pin without a grant keeps the pin and fails clearly.
       const rawAttempts = dropUngrantedGatewayRunner(
         await resolveRunnerAttempts(requested, undefined, { hardRule, hasGrant }),
         hasGrant,
+        { keepLonePin: hardRule },
       );
       // Reorder only for multi-runner cascades; explicit pins stay fixed.
       const { available: attempts, skipped } = planAttempts(rawAttempts as ProviderName[], {

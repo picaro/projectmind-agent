@@ -332,24 +332,37 @@ export async function resolveAutoRunnerChain(
 
 /**
  * `llm_api` only works with a gateway grant. Without one, drop it from a cascade
- * so the next runner gets the job; a lone pin stays so it fails with a clear error.
+ * so the next runner gets the job.
+ *
+ * `keepLonePin` (default true): a lone `llm_api` pin is kept so hard pins fail with a
+ * clear error. Pass false for pre-claim availability checks so gateway-only configs
+ * are not treated as locally runnable without a grant.
  */
-export function dropUngrantedGatewayRunner<T extends string>(attempts: T[], hasGrant: boolean): T[] {
-  if (hasGrant || attempts.length <= 1) return attempts;
+export function dropUngrantedGatewayRunner<T extends string>(
+  attempts: T[],
+  hasGrant: boolean,
+  options?: { keepLonePin?: boolean },
+): T[] {
+  if (hasGrant) return attempts;
   const rest = attempts.filter((name) => name !== "llm_api");
-  return rest.length > 0 ? rest : attempts;
+  if (rest.length > 0) return rest;
+  if ((options?.keepLonePin ?? true) && attempts.some((name) => name === "llm_api")) {
+    return attempts.filter((name) => name === "llm_api");
+  }
+  return rest;
 }
 
 /**
- * When the claim carries a gateway grant, put `llm_api` first in cascade attempts
- * so coding uses server-held Azure/Google/etc. backends. Hard-rule pins are left alone.
+ * When the claim carries a gateway grant, put `llm_api` first in auto/cascade
+ * attempts so coding uses server-held Azure/Google/etc. backends.
+ * Hard-rule pins and explicit soft-pinned runners are left alone.
  */
 export function preferGrantedGatewayRunner<T extends string>(
   attempts: T[],
   hasGrant: boolean,
-  options?: { hardRule?: boolean },
+  options?: { hardRule?: boolean; cascadeIntent?: boolean },
 ): Array<T | "llm_api"> {
-  if (!hasGrant || options?.hardRule) return attempts;
+  if (!hasGrant || options?.hardRule || options?.cascadeIntent === false) return attempts;
   if (attempts[0] === "llm_api") return attempts;
   const rest = attempts.filter((name) => name !== "llm_api");
   return ["llm_api", ...rest];
@@ -580,8 +593,8 @@ export function handleRunnerResult(
  * - `auto` / `cursor_sdk` / unknown: key → cursor_sdk, then CLIs
  * - explicit CLI / API runner: that runner first, then the rest of the cascade
  * - hard rules (and the runtime exhaustion override): that runner only
- * - with a claim-time gateway grant (and no hard rule): `llm_api` is prepended
- *   so coding can use server-held Azure/Google/etc. backends first
+ * - with a claim-time gateway grant on auto/cascade jobs (not explicit soft pins):
+ *   `llm_api` is prepended so coding can use server-held Azure/Google/etc. first
  *
  * Note: `cursor_sdk` uses the same cascade as `auto` so jobs queued with the
  * old default still fall through to CLI when CURSOR_API_KEY is missing.
@@ -598,16 +611,6 @@ export async function resolveRunnerAttempts(
   const hardRule = options?.hardRule ?? false;
   const hasGrant = options?.hasGrant ?? false;
 
-  // Apply runner override only for cascade modes. Explicit CLI pins must stay pinned
-  // unless overridden by cascade logic.
-  if (runnerOverride && (runner === "auto" || runner === "cursor_sdk")) {
-    if (isProviderDisabled(runnerOverride) || isInCooldown(runnerOverride)) {
-      runnerOverride = null;
-    } else {
-      runner = runnerOverride;
-    }
-  }
-
   const explicitRunners: string[] = [
     "cursor_cli",
     "codex_cli",
@@ -620,6 +623,24 @@ export async function resolveRunnerAttempts(
     "tokenrouter",
     "llm_api",
   ];
+
+  // Prefer gateway only for auto/cascade job intent — not when the job explicitly
+  // soft-pins another runner (e.g. runner=claude_cli without hard_rule).
+  const requestedKey = (requested || "auto").trim() || "auto";
+  const cascadeIntent =
+    requestedKey === "auto" ||
+    requestedKey === "cursor_sdk" ||
+    !explicitRunners.includes(requestedKey);
+
+  // Apply runner override only for cascade modes. Explicit CLI pins must stay pinned
+  // unless overridden by cascade logic.
+  if (runnerOverride && (runner === "auto" || runner === "cursor_sdk")) {
+    if (isProviderDisabled(runnerOverride) || isInCooldown(runnerOverride)) {
+      runnerOverride = null;
+    } else {
+      runner = runnerOverride;
+    }
+  }
 
   let attempts: Array<Exclude<RunnerName, "auto">>;
 
@@ -648,7 +669,7 @@ export async function resolveRunnerAttempts(
         : chain;
   }
 
-  return preferGrantedGatewayRunner(attempts, hasGrant, { hardRule }) as Array<
+  return preferGrantedGatewayRunner(attempts, hasGrant, { hardRule, cascadeIntent }) as Array<
     Exclude<RunnerName, "auto">
   >;
 }

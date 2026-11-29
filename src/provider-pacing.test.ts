@@ -144,6 +144,23 @@ describe("filterPreferAuth / planAttempts", () => {
     expect(allCool.skipped).toContainEqual({ runner: "cursor_sdk", reason: "cooldown" });
   });
 
+  it("applies server cooldowns and disable markers for llm_api", () => {
+    const until = new Date(Date.now() + 60_000).toISOString();
+    syncGlobalCooldowns([{ runner: "llm_api", cooldown_until: until }]);
+    expect(isInCooldown("llm_api")).toBe(true);
+    expect(pacingAuditSnapshot().byProvider.llm_api).toMatchObject({
+      inCooldown: true,
+    });
+
+    syncGlobalCooldowns([
+      { runner: "llm_api::disabled", cooldown_until: "9999-12-31T23:59:59.999Z" },
+    ]);
+    expect(isProviderDisabled("llm_api")).toBe(true);
+    expect(
+      planAttempts(["llm_api"], { config: baseConfig(), rotate: false }).available,
+    ).toEqual([]);
+  });
+
   it("removes disabled runners without falling back to them", () => {
     syncGlobalCooldowns([
       { runner: "cursor_sdk::disabled", cooldown_until: "9999-12-31T23:59:59.999Z" },
