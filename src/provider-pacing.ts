@@ -45,6 +45,7 @@ const PROVIDERS: ProviderName[] = [
   "copilot_cli",
   "openrouter",
   "tokenrouter",
+  "llm_api",
 ];
 
 /** Cursor SDK and CLI share the same quota pool. */

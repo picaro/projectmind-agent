@@ -49,17 +49,16 @@ export const CONFIG_PRESETS: Record<PresetId, ConfigPreset> = {
   
   "minimal": {
     id: "minimal",
-    name: "Minimal (Any LLM API)",
-    description: "Use any OpenAI-compatible API endpoint. For advanced users.",
+    name: "Minimal (ProjectMind gateway)",
+    description:
+      "Coding via ProjectMind's LLM gateway (server-held Azure/Google/etc. keys). Requires a claim-time modelGateway grant.",
     recommended: false,
     envVars: {
       IMEMORY_MCP_URL: "https://projectm.dev/api/mcp",
       IMEMORY_DEFAULT_RUNNER: "llm_api",
-      IMEMORY_LLM_MODEL: "gpt-4o-mini",
-      IMEMORY_LLM_BASE_URL: "https://api.openai.com/v1",
     },
-    requiredInputs: ["IMEMORY_API_KEY", "IMEMORY_WORKSPACE_ALLOWLIST", "OPENAI_API_KEY"],
-    optionalInputs: ["IMEMORY_LLM_MODEL", "IMEMORY_LLM_BASE_URL"],
+    requiredInputs: ["IMEMORY_API_KEY", "IMEMORY_WORKSPACE_ALLOWLIST"],
+    optionalInputs: [],
   },
   
   "enterprise": {

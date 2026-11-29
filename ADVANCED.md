@@ -4,16 +4,16 @@ Long-running **macOS / Windows / Ubuntu** CLI that:
 
 1. Heartbeats computer name + platform via `reportAgentHeartbeat` (Agents page), including local LLM usage counters
 2. Polls/claims **agent jobs** and implements tasks in an allowlisted local directory using:
-   - **Auto** (`auto`, default) — `CURSOR_API_KEY` → Cursor SDK; else Cursor CLI; else Codex CLI; else Antigravity CLI; else Claude CLI; else Copilot CLI (falls through on startup failures)
+   - **Auto** (`auto`, default) — when the claim includes a ProjectMind `modelGateway` grant, `llm_api` first (server Azure/Google/etc.); else `CURSOR_API_KEY` → Cursor SDK; else Cursor CLI; else Codex CLI; else Antigravity CLI; else Claude CLI; else Copilot CLI (falls through on startup failures)
    - **Cursor SDK** (`cursor_sdk`) — `@cursor/sdk` local agent
    - **Cursor CLI** (`cursor_cli`) — `agent` / Cursor Agent CLI (`-p --force --trust`)
    - **Codex CLI** (`codex_cli`) — `codex exec --json --sandbox workspace-write`
    - **Antigravity CLI** (`antigravity_cli`) — `agy -p … --dangerously-skip-permissions --mode accept-edits`
    - **Claude CLI** (`claude_cli`) — `claude -p … --output-format stream-json --dangerously-skip-permissions`
    - **Copilot CLI** (`copilot_cli`) — `copilot -p … --no-ask-user --allow-all`
-   - **OpenRouter** (`openrouter`) — OpenRouter API with the cwd-scoped tool loop (explicit selection only)
-   - **TokenRouter** (`tokenrouter`) — TokenRouter API with the cwd-scoped tool loop (explicit selection only)
-   - **LLM API** (`llm_api`) — cwd-scoped tool loop
+   - **OpenRouter** (`openrouter`) — OpenRouter API with the cwd-scoped tool loop (explicit selection only; uses gateway when the claim grants it)
+   - **TokenRouter** (`tokenrouter`) — TokenRouter API with the cwd-scoped tool loop (explicit selection only; uses gateway when the claim grants it)
+   - **LLM API** (`llm_api`) — ProjectMind LLM gateway with cwd-scoped tools (requires claim-time `modelGateway`; no local provider key)
 
 Jobs are created from the web **Agents** page (**Run task**) or from a project's **Tasks** page (**Execute** when a desktop agent is online). The agent never auto-runs todos.
 
@@ -74,9 +74,9 @@ Or reuse keys from the repo root `.env`.
 | `CODEX_API_KEY` / `OPENAI_API_KEY`       | For `codex_cli` (or use `codex login`)                    |
 | `ANTHROPIC_API_KEY`                      | For `claude_cli` (or use `claude` login)                  |
 | `COPILOT_GITHUB_TOKEN` / `GH_TOKEN`      | For `copilot_cli` (or use `copilot` login)                |
-| `OPENROUTER_API_KEY`                     | For agent jobs using the explicit `openrouter` runner     |
-| `TOKENROUTER_API_KEY`                    | For agent jobs using the explicit `tokenrouter` runner    |
-| `OPENAI_API_KEY` / `IMEMORY_LLM_API_KEY` | For `llm_api` jobs                                        |
+| `OPENROUTER_API_KEY`                     | For agent jobs using the explicit `openrouter` runner (skipped when claim has gateway grant) |
+| `TOKENROUTER_API_KEY`                    | For agent jobs using the explicit `tokenrouter` runner (skipped when claim has gateway grant) |
+| *(none for `llm_api`)*                   | `llm_api` uses the claim-time ProjectMind gateway grant; Azure/Google/etc. keys stay on the server |
 
 ### Agent-managed workspaces
 
