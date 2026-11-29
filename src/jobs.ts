@@ -946,9 +946,10 @@ export async function executeClaimedJob(
       }
       const requested = job.runner || "auto";
       const hardRule = Boolean(job.hard_rule || improvementContract?.hardRule);
+      const hasGrant = Boolean(modelGateway?.token);
       const rawAttempts = dropUngrantedGatewayRunner(
-        await resolveRunnerAttempts(requested, undefined, { hardRule }),
-        Boolean(modelGateway?.token),
+        await resolveRunnerAttempts(requested, undefined, { hardRule, hasGrant }),
+        hasGrant,
       );
       // Reorder only for multi-runner cascades; explicit pins stay fixed.
       const { available: attempts, skipped } = planAttempts(rawAttempts as ProviderName[], {

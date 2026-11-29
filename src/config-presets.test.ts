@@ -34,18 +34,19 @@ describe("config presets", () => {
     expect(env.split("\n").filter((line) => line.startsWith("IMEMORY_MCP_URL="))).toHaveLength(1);
   });
 
-  it("keeps a newline inside a value and can emit an optional key twice", () => {
+  it("keeps a newline inside a value for required keys", () => {
     const preset = getPresetById("minimal");
     expect(preset).not.toBeNull();
+    expect(preset!.envVars.IMEMORY_DEFAULT_RUNNER).toBe("llm_api");
+    expect(preset!.requiredInputs).not.toContain("OPENAI_API_KEY");
     const env = generateEnvFromPreset(preset!, {
       IMEMORY_API_KEY: "imk_line\nbreak",
       IMEMORY_WORKSPACE_ALLOWLIST: "/tmp/ws",
-      OPENAI_API_KEY: "sk",
-      IMEMORY_LLM_MODEL: "custom-model",
     });
     expect(env).toContain("IMEMORY_API_KEY=imk_line\nbreak");
-    expect(env).toContain("IMEMORY_LLM_MODEL=gpt-4o-mini");
-    expect(env).toContain("IMEMORY_LLM_MODEL=custom-model");
+    expect(env).toContain("IMEMORY_DEFAULT_RUNNER=llm_api");
+    expect(env).not.toContain("OPENAI_API_KEY=");
+    expect(env).not.toContain("IMEMORY_LLM_BASE_URL=");
   });
 
   it("picks cursor-only for a single Cursor key and multi-runner when several exist", async () => {

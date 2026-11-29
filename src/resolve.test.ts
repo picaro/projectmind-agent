@@ -3,6 +3,7 @@ import {
   createRunnerByName,
   dropUngrantedGatewayRunner,
   isRetryableRunnerFailure,
+  preferGrantedGatewayRunner,
   resolveAutoRunnerChain,
   resolveAutoRunnerChainWithDiagnostics,
   resolveRunnerAttempts,
@@ -200,6 +201,77 @@ describe("llm_api gateway runner", () => {
       "claude_cli",
     ]);
     expect(dropUngrantedGatewayRunner(["llm_api"], false)).toEqual(["llm_api"]);
+  });
+
+  it("prepends llm_api when a grant is present unless hardRule pins another runner", () => {
+    expect(preferGrantedGatewayRunner(["cursor_sdk", "claude_cli"], true)).toEqual([
+      "llm_api",
+      "cursor_sdk",
+      "claude_cli",
+    ]);
+    expect(preferGrantedGatewayRunner(["llm_api", "claude_cli"], true)).toEqual([
+      "llm_api",
+      "claude_cli",
+    ]);
+    expect(preferGrantedGatewayRunner(["cursor_sdk"], false)).toEqual(["cursor_sdk"]);
+    expect(
+      preferGrantedGatewayRunner(["claude_cli"], true, { hardRule: true }),
+    ).toEqual(["claude_cli"]);
+  });
+
+  it("prefers llm_api first for auto when the claim has a grant", async () => {
+    const deps = {
+      cursorKey: "cursor_test_key",
+      cursorBin: "agent",
+      codexBin: "codex",
+      antigravityBin: "agy",
+      claudeBin: "claude",
+      copilotBin: "copilot",
+      openRouterKey: "",
+      tokenRouterKey: "",
+      commandExists: async () => true,
+    };
+    expect(await resolveRunnerAttempts("auto", deps, { hasGrant: true })).toEqual([
+      "llm_api",
+      "cursor_sdk",
+      "cursor_cli",
+      "codex_cli",
+      "antigravity_cli",
+      "claude_cli",
+      "copilot_cli",
+    ]);
+  });
+
+  it("does not insert llm_api into auto without a grant", async () => {
+    const deps = {
+      cursorKey: "cursor_test_key",
+      cursorBin: "agent",
+      codexBin: "codex",
+      antigravityBin: "agy",
+      claudeBin: "claude",
+      copilotBin: "copilot",
+      openRouterKey: "",
+      tokenRouterKey: "",
+      commandExists: async () => true,
+    };
+    const attempts = await resolveRunnerAttempts("auto", deps, { hasGrant: false });
+    expect(attempts[0]).toBe("cursor_sdk");
+    expect(attempts).not.toContain("llm_api");
+  });
+
+  it("ignores grant for attempt order when hardRule pins a non-gateway runner", async () => {
+    const deps = {
+      cursorKey: "",
+      cursorBin: "agent",
+      codexBin: "codex",
+      antigravityBin: "agy",
+      claudeBin: "claude",
+      copilotBin: "copilot",
+      commandExists: async (cmd: string) => cmd === "claude",
+    };
+    expect(
+      await resolveRunnerAttempts("claude_cli", deps, { hardRule: true, hasGrant: true }),
+    ).toEqual(["claude_cli"]);
   });
 });
 
