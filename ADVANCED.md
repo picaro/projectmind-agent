@@ -249,6 +249,23 @@ export const test = base.extend({
 export { expect };
 ```
 
+## Godot Web engine builds (macOS)
+
+When ProjectMind queues a Godot build for a game ("Describe an idea"), a Mac agent can build it. The agent offers itself only when all of these hold:
+
+- the operator manifest `/Library/Application Support/ProjectMind/engine-build-capabilities.json` exists, is valid (`version: 1`, `provisioning: "operator"`) and lists a `GODOT` engine whose `installPath` is the absolute path of the Godot binary;
+- `<installPath> --headless --version` starts with `4.4.1.stable` and is not a mono build;
+- `~/Library/Application Support/Godot/export_templates/4.4.1.stable/web_nothreads_release.zip` exists.
+
+Then the heartbeat carries `capabilities.engineBuild` (targets `WEB`, `godot:4.4.x:web`). The agent never downloads Godot or templates. It re-checks every 5 minutes.
+
+While idle (no user job, no idle-time test run), the agent claims one build at a time (`claimNextEngineBuildRun`, as a `local` worker), fetches exactly the run's commit from the project's ProjectMind git repo with a short-lived read token, refuses trees with symlinks, submodules or unsafe paths, and runs headless Godot: import, a one-frame smoke run, then `--export-release Web build/web/index.html`. Each stage's output goes to the run log. It records each export file (name, size, sha256, content type) and completes the run, or fails it with a code (`unsupported`, `engine_unavailable`, `source_unavailable`, `unsafe_source`, `stage_<stage>`, `no_artifacts`, `worker_error`). The work dir under `<managed root>/.pm-engine-builds/<runId>` is always removed. Export files are not uploaded yet.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `IMEMORY_ENGINE_BUILDS` | on | `0`/`off` stops advertising and claiming engine builds |
+| `IMEMORY_ENGINE_BUILD_POLL_MS` | `30000` | Minimum gap between claim attempts while idle |
+
 ## Safety
 
 - Only explicitly enqueued jobs run

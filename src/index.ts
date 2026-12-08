@@ -74,6 +74,12 @@ import {
   isProjectmWorkflowJob,
   runProjectmWorkflowJob,
 } from "./projectm-workflow.js";
+import { CachedEngineBuildDiscovery } from "./engine-build-capabilities.js";
+import {
+  EngineBuildCoordinator,
+  createMcpEngineBuildApi,
+  engineBuildsEnabled,
+} from "./engine-build-runner.js";
 
 /** `docker version` is slow; check it at most every 5 minutes for the heartbeat. */
 let dockerCheck: { at: number; available: boolean } | null = null;
@@ -129,12 +135,40 @@ export function parseIntervalMs(raw: string | undefined, fallback: number, min: 
   return Math.floor(value);
 }
 
-/** Returns the agent's server-side meta (so callers can react to e.g. a pending health-check request). */
+/** Operator-installed engines this computer can build with; re-probed every few minutes. */
+const engineBuildDiscovery = new CachedEngineBuildDiscovery();
+let lastEngineBuildIssues: string | null = null;
+
+/**
+ * Heartbeat `capabilities.engineBuild`, present only when Godot 4.4.1 and its
+ * Web templates were verified on this computer (see engine-build-capabilities).
+ */
+export async function engineBuildCapability(
+  enabled: boolean,
+  discovery: Pick<CachedEngineBuildDiscovery, "get"> = engineBuildDiscovery,
+): Promise<Record<string, unknown>> {
+  if (!enabled) return {};
+  const found = await discovery.get();
+  const issues = found.issues.map((issue) => `[${issue.code}] ${issue.message}`).join(" ");
+  if (issues !== lastEngineBuildIssues) {
+    lastEngineBuildIssues = issues;
+    if (found.advertisement) console.log("Engine builds: Godot 4.4.1 Web verified");
+    else if (!found.issues.some((issue) => issue.code === "no_manifest" || issue.code === "unsupported_platform")) {
+      console.log(`Engine builds: not advertised. ${issues}`);
+    }
+  }
+  return found.advertisement ? { engineBuild: found.advertisement } : {};
+}
+
+/**
+ * Returns the agent's server-side meta (so callers can react to e.g. a pending
+ * health-check request) and its row id, which engine build claims name as workerId.
+ */
 async function reportHeartbeat(
   client: Client,
   agentVersion: string,
   agentBuildDate: string | null,
-): Promise<Record<string, unknown> | null> {
+): Promise<{ meta: Record<string, unknown> | null; agentId: string | null }> {
   const info = collectMachineInfo();
   const done = formatHeartbeatDone(info);
   console.log(`Reporting: ${done}`);
@@ -168,6 +202,7 @@ async function reportHeartbeat(
     // .projectm CI scripts run directly on this Mac (image publishes need its Docker).
     [PROJECTM_WORKFLOW_CAPABILITY]: true,
     docker: cachedDockerAvailable(),
+    ...(await engineBuildCapability(engineBuildsEnabled())),
   };
   // The control plane only targets idle-time browser tests at agents that set
   // this flag AND have the human "Allow Playwright" toggle on.
@@ -176,7 +211,8 @@ async function reportHeartbeat(
   if (playwrightAvailable !== null) meta.playwrightAvailable = playwrightAvailable;
 
   const response = await callToolJson<{
-    agent?: { meta?: Record<string, unknown> | null };
+    agentId?: string;
+    agent?: { id?: string; meta?: Record<string, unknown> | null };
     cooldowns?: Array<{ runner: string; cooldown_until: string | null }>;
   }>(client, "reportAgentHeartbeat", {
       name: info.host,
@@ -204,7 +240,10 @@ async function reportHeartbeat(
     console.log(`Heartbeat stored.${loadPart} v=${agentVersion}`);
   }
 
-  return response.agent?.meta ?? null;
+  return {
+    meta: response.agent?.meta ?? null,
+    agentId: response.agentId ?? response.agent?.id ?? null,
+  };
 }
 
 /**
@@ -548,6 +587,20 @@ async function main(): Promise<void> {
     claimIntervalMs: parseIntervalMs(process.env.IMEMORY_CONTINUOUS_TEST_POLL_MS, 30_000, 5_000),
   });
   console.log(`  Continuous tests: ${continuousTests.enabled ? "on (idle only)" : "off"}`);
+  /** This computer's `project_agents.id`, from the latest heartbeat. */
+  let agentId: string | null = null;
+  const engineBuilds = new EngineBuildCoordinator({
+    api: createMcpEngineBuildApi({
+      call: (name, toolArgs) => callToolJson(client, name, toolArgs),
+      agentKey: info.agentKey,
+      workerId: () => agentId,
+    }),
+    discovery: engineBuildDiscovery,
+    hasWorkerId: () => agentId !== null,
+    enabled: engineBuildsEnabled(),
+    claimIntervalMs: parseIntervalMs(process.env.IMEMORY_ENGINE_BUILD_POLL_MS, 30_000, 5_000),
+  });
+  console.log(`  Engine builds: ${engineBuilds.enabled ? "on when Godot is verified (idle only)" : "off"}`);
   try {
     const orphans = await continuousTests.reconcileOrphans();
     if (orphans > 0) console.log(`Continuous tests: cleaned ${orphans} orphaned run(s) from a previous start`);
@@ -611,7 +664,10 @@ async function main(): Promise<void> {
     if (stopping || heartbeatInFlight) return;
     heartbeatInFlight = true;
     void reportHeartbeat(client, agentVersion, agentBuildDate)
-      .then((agentMeta) => maybeRunHealthCheck(client, agentMeta, info.agentKey, runState))
+      .then((beat) => {
+        agentId = beat.agentId ?? agentId;
+        return maybeRunHealthCheck(client, beat.meta, info.agentKey, runState);
+      })
       .catch((err) => {
         console.error("Heartbeat failed:", err instanceof Error ? err.message : err);
       })
@@ -622,8 +678,9 @@ async function main(): Promise<void> {
 
   // Initial heartbeat before the first poll.
   try {
-    const agentMeta = await reportHeartbeat(client, agentVersion, agentBuildDate);
-    await maybeRunHealthCheck(client, agentMeta, info.agentKey, runState);
+    const beat = await reportHeartbeat(client, agentVersion, agentBuildDate);
+    agentId = beat.agentId ?? agentId;
+    await maybeRunHealthCheck(client, beat.meta, info.agentKey, runState);
   } catch (err) {
     console.error("Initial heartbeat failed:", err instanceof Error ? err.message : err);
   }
@@ -636,7 +693,12 @@ async function main(): Promise<void> {
     try {
       if (!runState.busy) {
         const now = Date.now();
-        if (autoUpdate && !continuousTests.isRunning() && now - lastUpdateCheckAt >= updateCheckMs) {
+        if (
+          autoUpdate &&
+          !continuousTests.isRunning() &&
+          !engineBuilds.isRunning() &&
+          now - lastUpdateCheckAt >= updateCheckMs
+        ) {
           lastUpdateCheckAt = now;
           const update = await maybeSelfUpdate(mcpUrl, { busy: false, restart: restartAfterNode });
           if (update.updated) {
@@ -739,6 +801,23 @@ async function main(): Promise<void> {
           } finally {
             runState.busy = false;
             console.log("Ready for next job.");
+          }
+        }
+
+        // Idle and no idle-time test running → at most one engine build, run to
+        // completion here (busy blocks job claims and health checks meanwhile).
+        if (
+          !runState.busy &&
+          !stopping &&
+          liveChildWorkerCount() === 0 &&
+          !continuousTests.isRunning()
+        ) {
+          runState.busy = true;
+          try {
+            const built = await engineBuilds.maybeClaimAndRun();
+            if (built) console.log(`Engine build ${built.status}${built.errorCode ? ` (${built.errorCode})` : ""}.`);
+          } finally {
+            runState.busy = false;
           }
         }
 
