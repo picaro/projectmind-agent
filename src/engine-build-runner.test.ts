@@ -6,10 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   EngineBuildApiError,
   EngineBuildCoordinator,
+  collectExportFiles,
+  engineBuildsEnabled,
   createMcpEngineBuildApi,
   executeEngineBuildRun,
   findUnsafeSourceEntries,
-  listExportFiles,
   processRunner,
   unsafeSourcePathReason,
   validateGodotLayout,
@@ -53,7 +54,8 @@ function runRef(overrides: Partial<EngineBuildRunRef> = {}): EngineBuildRunRef {
 type FakeApi = EngineBuildApi & {
   calls: string[];
   logs: Array<{ stream: string; body: string }>;
-  artifacts: Array<{ name: string; byteLength: number; sha256: string; contentType: string | null }>;
+  artifacts: Array<{ name: string; byteLength: number; sha256: string; contentType: string | null; storageKey: string }>;
+  uploads: string[];
   failures: Array<{ code: string; message: string }>;
 };
 
@@ -62,6 +64,7 @@ function fakeApi(overrides: Partial<EngineBuildApi> = {}): FakeApi {
     calls: [],
     logs: [],
     artifacts: [],
+    uploads: [],
     failures: [],
     claim: async () => runRef(),
     start: async () => {
@@ -73,9 +76,14 @@ function fakeApi(overrides: Partial<EngineBuildApi> = {}): FakeApi {
     },
     log: async (_run, stream, body) => {
       api.logs.push({ stream, body });
+      return { active: true };
     },
-    artifact: async (_run, file) => {
-      api.artifacts.push(file);
+    upload: async (_run, file) => {
+      api.uploads.push(file.bytes.toString("utf8"));
+      return `runs/${file.name}`;
+    },
+    artifact: async (_run, { bytes: _bytes, ...file }, storageKey) => {
+      api.artifacts.push({ ...file, storageKey });
     },
     complete: async () => {
       api.calls.push("complete");
@@ -150,9 +158,15 @@ function fakeRunner(handlers: Handlers = {}): { run: RunCommand; calls: Call[] }
 let workRoot: string;
 let workDir: string;
 
+let template: string;
+let srcDir: string;
+
 beforeEach(() => {
   workRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pm-engine-build-test-")));
   workDir = path.join(workRoot, ".pm-engine-builds", RUN_ID);
+  srcDir = path.join(workDir, "src");
+  template = path.join(workRoot, "web_nothreads_release.zip");
+  fs.writeFileSync(template, "template");
 });
 
 afterEach(() => {
@@ -167,6 +181,9 @@ function deps(api: EngineBuildApi, run: RunCommand, overrides: Partial<ExecuteDe
     run,
     agentEnv: { PATH: "/usr/bin:/bin", HOME: "/Users/builder", IMEMORY_API_KEY: "pm_agent_secret_key_value" },
     log: () => {},
+    sandbox: (argv) => argv,
+    templatePath: template,
+    retryDelayMs: 1,
     ...overrides,
   };
 }
@@ -197,7 +214,8 @@ describe("executeEngineBuildRun", () => {
       ["--export-release", "Web", "build/web/index.html"],
     ]);
     for (const c of godot) {
-      expect(c.argv.slice(1, 4)).toEqual(["--headless", "--path", workDir]);
+      expect(c.argv.slice(1, 4)).toEqual(["--headless", "--path", srcDir]);
+      expect(c.env.HOME).toBe(path.join(workDir, "home"));
       expect(c.env.IMEMORY_API_KEY).toBeUndefined();
       expect(c.env.IMEMORY_GH_TOKEN).toBeUndefined();
     }
@@ -219,7 +237,9 @@ describe("executeEngineBuildRun", () => {
       contentType: "text/html",
       byteLength: Buffer.byteLength(html),
       sha256: createHash("sha256").update(html).digest("hex"),
+      storageKey: "runs/index.html",
     });
+    expect(api.uploads[0]).toBe(html);
     expect(api.artifacts.find((a) => a.name === "index.wasm")?.contentType).toBe("application/wasm");
     expect(fs.existsSync(workDir)).toBe(false);
   });
@@ -402,24 +422,105 @@ describe("executeEngineBuildRun", () => {
     expect(fs.existsSync(workDir)).toBe(false);
   });
 
-  it("rethrows a control-plane error and still cleans up", async () => {
-    const api = fakeApi({
-      complete: async () => {
-        throw new EngineBuildApiError("completeEngineBuildRun: network down");
-      },
+  it("retries completing, then fails the run rather than leaving it running", async () => {
+    const complete = vi.fn(async () => {
+      throw new EngineBuildApiError("completeEngineBuildRun: network down");
     });
-    const { run } = fakeRunner();
-    await expect(executeEngineBuildRun(runRef(), deps(api, run))).rejects.toBeInstanceOf(EngineBuildApiError);
-    expect(api.failures).toEqual([]);
+    const api = fakeApi({ complete });
+    const outcome = await executeEngineBuildRun(runRef(), deps(api, fakeRunner().run));
+    expect(complete).toHaveBeenCalledTimes(3);
+    expect(outcome).toEqual({ status: "failed", errorCode: "worker_error" });
+    expect(api.calls).toContain("fail");
     expect(fs.existsSync(workDir)).toBe(false);
   });
 
-  it("splits long stage output into chunks the log tool accepts", async () => {
+  it("succeeds when log lines are lost", async () => {
+    const api = fakeApi({
+      log: async () => {
+        throw new EngineBuildApiError("appendEngineBuildRunLog: log ceiling");
+      },
+    });
+    const outcome = await executeEngineBuildRun(runRef(), deps(api, fakeRunner().run));
+    expect(outcome.status).toBe("succeeded");
+  });
+
+  it("does not throw when the run cannot even be failed", async () => {
+    const offline = async (): Promise<never> => {
+      throw new EngineBuildApiError("offline");
+    };
+    const api = fakeApi({ start: offline, fail: offline, log: offline });
+    const outcome = await executeEngineBuildRun(runRef(), deps(api, fakeRunner().run));
+    expect(outcome.status).toBe("failed");
+  });
+
+  it("keeps the end of long stage output, within what the server stores", async () => {
     const api = fakeApi();
-    const { run } = fakeRunner({ godot: (stage) => (stage === "--import" ? ok("x".repeat(65_000)) : undefined) });
+    const { run } = fakeRunner({ godot: (stage) => (stage === "--import" ? ok(`${"x".repeat(65_000)}THE END`) : undefined) });
     await executeEngineBuildRun(runRef(), deps(api, run));
-    const chunks = api.logs.filter((l) => l.stream === "stdout" && l.body.startsWith("xxx"));
-    expect(chunks.map((c) => c.body.length)).toEqual([30_000, 30_000, 5_000]);
+    const chunk = api.logs.find((l) => l.stream === "stdout" && l.body.startsWith("[earlier output omitted]"))!;
+    expect(chunk.body.length).toBeLessThanOrEqual(16_000);
+    expect(chunk.body.endsWith("THE END")).toBe(true);
+  });
+
+  it.each([
+    ["canceled", { status: "canceled", errorCode: null }, []],
+    ["deadline", { status: "failed", errorCode: "timed_out" }, ["timed_out"]],
+    ["shutdown", { status: "failed", errorCode: "agent_shutdown" }, ["agent_shutdown"]],
+  ])("stops the running Godot step on %s", async (reason, expected, failures) => {
+    const shutdown = new AbortController();
+    let canceled = false;
+    const api = fakeApi();
+    const logLine = api.log;
+    api.log = async (run, stream, body) => {
+      await logLine(run, stream, body);
+      return { active: !canceled };
+    };
+    const { run: inner } = fakeRunner();
+    let stages = 0;
+    const run: RunCommand = async (argv, options) => {
+      if (argv[0] !== GODOT) return inner(argv, options);
+      stages += 1;
+      if (reason === "canceled") canceled = true;
+      if (reason === "shutdown") shutdown.abort();
+      await new Promise<void>((resolve) => {
+        if (options.signal!.aborted) return resolve();
+        options.signal!.addEventListener("abort", () => resolve());
+      });
+      return ok();
+    };
+    const outcome = await executeEngineBuildRun(
+      runRef(),
+      deps(api, run, {
+        signal: shutdown.signal,
+        statusCheckMs: 5,
+        ...(reason === "deadline" ? { runTimeoutMs: 100 } : {}),
+      }),
+    );
+    expect(outcome).toEqual(expected);
+    expect(api.failures.map((f) => f.code)).toEqual(failures);
+    expect(stages).toBe(1);
+    expect(api.artifacts).toEqual([]);
+    expect(fs.existsSync(workDir)).toBe(false);
+  });
+
+  it("runs every Godot command through the macOS sandbox by default", async () => {
+    const engine = path.join(workRoot, "Godot");
+    fs.writeFileSync(engine, "");
+    const { run, calls } = fakeRunner();
+    await executeEngineBuildRun(runRef(), deps(fakeApi(), run, { godotBin: engine, sandbox: undefined }));
+    const builds = calls.filter((c) => c.argv[0] !== "git");
+    expect(builds[0]!.argv[0]).toBe("/usr/bin/sandbox-exec");
+    expect(builds[0]!.argv).toContain(`WORK=${workDir}`);
+    expect(builds[0]!.argv).toContain(engine);
+  });
+
+  it("fails when the export template cannot be copied", async () => {
+    const api = fakeApi();
+    const outcome = await executeEngineBuildRun(
+      runRef(),
+      deps(api, fakeRunner().run, { templatePath: path.join(workRoot, "missing.zip") }),
+    );
+    expect(outcome.errorCode).toBe("engine_unavailable");
   });
 });
 
@@ -464,18 +565,44 @@ describe("validateGodotLayout", () => {
   });
 });
 
-describe("listExportFiles", () => {
-  it("lists regular files, nested ones included, and skips symlinks", () => {
-    const web = path.join(workRoot, "web");
+describe("collectExportFiles", () => {
+  function webDir() {
+    const web = path.join(workRoot, "out", "web");
     fs.mkdirSync(path.join(web, "assets"), { recursive: true });
     fs.writeFileSync(path.join(web, "index.html"), "<html>");
     fs.writeFileSync(path.join(web, "assets", "icon.png"), "png");
     fs.writeFileSync(path.join(workRoot, "secret.txt"), "secret");
+    return web;
+  }
+
+  it("reads regular files, index.html first, and skips symlinks", () => {
+    const web = webDir();
     fs.symlinkSync(path.join(workRoot, "secret.txt"), path.join(web, "leak.txt"));
-    expect(listExportFiles(web).map((f) => [f.name, f.contentType])).toEqual([
-      ["assets/icon.png", "image/png"],
+    const found = collectExportFiles(path.dirname(web), web);
+    expect("files" in found && found.files.map((f) => [f.name, f.contentType])).toEqual([
       ["index.html", "text/html"],
+      ["assets/icon.png", "image/png"],
     ]);
+  });
+
+  it("refuses a hard link to a file outside the export", () => {
+    const web = webDir();
+    fs.linkSync(path.join(workRoot, "secret.txt"), path.join(web, "leak.txt"));
+    expect(collectExportFiles(path.dirname(web), web)).toMatchObject({ code: "unsafe_export" });
+  });
+
+  it("refuses an export folder that is a link to somewhere else", () => {
+    const web = webDir();
+    const out = path.join(workRoot, "linked");
+    fs.mkdirSync(out);
+    fs.symlinkSync(web, path.join(out, "web"));
+    expect(collectExportFiles(out, path.join(out, "web"))).toMatchObject({ code: "unsafe_export" });
+  });
+
+  it("refuses more files than the server keeps", () => {
+    const web = webDir();
+    for (let i = 0; i < 19; i += 1) fs.writeFileSync(path.join(web, `extra-${i}.json`), "{}");
+    expect(collectExportFiles(path.dirname(web), web)).toMatchObject({ code: "too_many_artifacts" });
   });
 });
 
@@ -518,13 +645,47 @@ describe("createMcpEngineBuildApi", () => {
     await expect(api.claim()).rejects.toBeInstanceOf(EngineBuildApiError);
   });
 
+  it("reports a run that is no longer active", async () => {
+    const { call } = mcp({ appendEngineBuildRunLog: { run: { status: "canceled" } } });
+    const api = createMcpEngineBuildApi({ call, agentKey: "k", workerId: () => "w" });
+    expect(await api.log(runRef(), "system", "x")).toEqual({ active: false });
+  });
+
+  const exportFile = {
+    name: "index.html",
+    byteLength: 3,
+    sha256: "ab",
+    contentType: "text/html",
+    bytes: Buffer.from("abc"),
+  };
+
+  it("uploads to the signed URL and keeps the URL out of errors", async () => {
+    const { call, calls } = mcp({
+      createEngineBuildRunUpload: { storageKey: "runs/index.html", signedUrl: "https://storage.test/put?token=s3cret" },
+    });
+    const put = vi.fn(async () => new Response(null, { status: 200 }));
+    const api = createMcpEngineBuildApi({ call, agentKey: "k", workerId: () => "w", fetch: put as typeof fetch });
+    expect(await api.upload(runRef(), exportFile)).toBe("runs/index.html");
+    expect(calls[0]!.args).toMatchObject({ name: "index.html", byteLength: 3 });
+    expect(put).toHaveBeenCalledWith("https://storage.test/put?token=s3cret", expect.objectContaining({ method: "PUT" }));
+
+    put.mockResolvedValue(new Response("denied", { status: 403 }));
+    await expect(api.upload(runRef(), exportFile)).rejects.toThrow("Uploading index.html failed: HTTP 403");
+  });
+
+  it("refuses a plain HTTP upload URL", async () => {
+    const { call } = mcp({ createEngineBuildRunUpload: { storageKey: "k", signedUrl: "http://storage.test/put" } });
+    const api = createMcpEngineBuildApi({ call, agentKey: "k", workerId: () => "w" });
+    await expect(api.upload(runRef(), exportFile)).rejects.toThrow(/No HTTPS upload URL/);
+  });
+
   it("sends the worker on start/complete/fail and the run ref on log/artifact", async () => {
     const { call, calls } = mcp({});
     const api = createMcpEngineBuildApi({ call, agentKey: "k", workerId: () => "w" });
     const run = runRef();
     await api.start(run);
     await api.log(run, "stdout", "hello");
-    await api.artifact(run, { name: "index.html", byteLength: 3, sha256: "ab", contentType: "text/html" });
+    await api.artifact(run, exportFile, "runs/index.html");
     await api.complete(run);
     await api.fail(run, "stage_web_export", "x".repeat(5000));
     const base = { agentKey: "k", projectId: PROJECT_ID, runId: RUN_ID };
@@ -537,7 +698,7 @@ describe("createMcpEngineBuildApi", () => {
     ]);
     expect(calls[0]!.args).toEqual({ ...base, workerKind: "local", workerId: "w" });
     expect(calls[1]!.args).toEqual({ ...base, stream: "stdout", body: "hello" });
-    expect(calls[2]!.args).toEqual({ ...base, name: "index.html", contentType: "text/html", byteLength: 3, sha256: "ab", storageKey: null });
+    expect(calls[2]!.args).toEqual({ ...base, name: "index.html", contentType: "text/html", byteLength: 3, sha256: "ab", storageKey: "runs/index.html" });
     expect((calls[4]!.args.errorMessage as string).length).toBe(4000);
   });
 
@@ -598,6 +759,8 @@ describe("EngineBuildCoordinator", () => {
       workRoot,
       run,
       agentEnv: { PATH: "/usr/bin" },
+      sandbox: (argv) => argv,
+      templatePath: template,
       now: extra.now,
       log: () => {},
     });
@@ -647,6 +810,44 @@ describe("EngineBuildCoordinator", () => {
     expect(claim).toHaveBeenCalledTimes(1);
   });
 
+  it("is off unless the operator turns it on", () => {
+    expect(engineBuildsEnabled({})).toBe(false);
+    expect(engineBuildsEnabled({ IMEMORY_ENGINE_BUILDS: "0" })).toBe(false);
+    expect(engineBuildsEnabled({ IMEMORY_ENGINE_BUILDS: "1" })).toBe(true);
+    expect(engineBuildsEnabled({ IMEMORY_ENGINE_BUILDS: " TRUE " })).toBe(true);
+  });
+
+  it("fails the build in progress on shutdown and claims no more", async () => {
+    const api = fakeApi();
+    let started!: () => void;
+    const running = new Promise<void>((resolve) => (started = resolve));
+    const { run: inner } = fakeRunner();
+    const c = new EngineBuildCoordinator({
+      api,
+      discovery: { get: async () => verified },
+      hasWorkerId: () => true,
+      enabled: true,
+      claimIntervalMs: 0,
+      workRoot,
+      agentEnv: { PATH: "/usr/bin" },
+      sandbox: (argv) => argv,
+      templatePath: template,
+      log: () => {},
+      run: async (argv, options) => {
+        if (argv[0] !== GODOT) return inner(argv, options);
+        started();
+        await new Promise<void>((resolve) => options.signal!.addEventListener("abort", () => resolve()));
+        return ok();
+      },
+    });
+    const build = c.maybeClaimAndRun();
+    await running;
+    await c.shutdown();
+    expect(await build).toEqual({ status: "failed", errorCode: "agent_shutdown" });
+    expect(api.failures.map((f) => f.code)).toEqual(["agent_shutdown"]);
+    expect(await c.maybeClaimAndRun()).toBeNull();
+  });
+
   it("swallows control-plane errors", async () => {
     const claim = vi.fn(async () => {
       throw new EngineBuildApiError("claimNextEngineBuildRun: offline");
@@ -665,6 +866,21 @@ describe("processRunner", () => {
     expect(res).toMatchObject({ exitCode: 3, timedOut: false });
     expect(res.stdout.trim()).toBe("out");
     expect(res.stderr.trim()).toBe("err");
+  });
+
+  it("kills a process when the run is aborted", async () => {
+    const abort = new AbortController();
+    setTimeout(() => abort.abort(), 100);
+    const started = Date.now();
+    const res = await processRunner()(["/bin/sleep", "30"], {
+      cwd: workRoot,
+      env: { PATH: "/usr/bin:/bin" },
+      timeoutMs: 20_000,
+      signal: abort.signal,
+    });
+    expect(res.exitCode).not.toBe(0);
+    expect(res.timedOut).toBe(false);
+    expect(Date.now() - started).toBeLessThan(10_000);
   });
 
   it("kills a process that outlives its timeout", async () => {

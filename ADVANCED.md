@@ -251,19 +251,22 @@ export { expect };
 
 ## Godot Web engine builds (macOS)
 
-When ProjectMind queues a Godot build for a game ("Describe an idea"), a Mac agent can build it. The agent offers itself only when all of these hold:
+When ProjectMind queues a Godot build for a game ("Describe an idea"), a Mac agent can build it. Off by default, because a build runs the project's own code on this computer. The agent offers itself only when all of these hold:
 
+- `IMEMORY_ENGINE_BUILDS=1` is set;
 - the operator manifest `/Library/Application Support/ProjectMind/engine-build-capabilities.json` exists, is valid (`version: 1`, `provisioning: "operator"`) and lists a `GODOT` engine whose `installPath` is the absolute path of the Godot binary;
 - `<installPath> --headless --version` starts with `4.4.1.stable` and is not a mono build;
 - `~/Library/Application Support/Godot/export_templates/4.4.1.stable/web_nothreads_release.zip` exists.
 
 Then the heartbeat carries `capabilities.engineBuild` (targets `WEB`, `godot:4.4.x:web`). The agent never downloads Godot or templates. It re-checks every 5 minutes.
 
-While idle (no user job, no idle-time test run), the agent claims one build at a time (`claimNextEngineBuildRun`, as a `local` worker), fetches exactly the run's commit from the project's ProjectMind git repo with a short-lived read token, refuses trees with symlinks, submodules or unsafe paths, and runs headless Godot: import, a one-frame smoke run, then `--export-release Web build/web/index.html`. Each stage's output goes to the run log. It records each export file (name, size, sha256, content type) and completes the run, or fails it with a code (`unsupported`, `engine_unavailable`, `source_unavailable`, `unsafe_source`, `stage_<stage>`, `no_artifacts`, `worker_error`). The work dir under `<managed root>/.pm-engine-builds/<runId>` is always removed. Export files are not uploaded yet.
+While idle (no user job, no idle-time test run), the agent claims one build at a time (`claimNextEngineBuildRun`, as a `local` worker), fetches exactly the run's commit from the project's ProjectMind git repo with a short-lived read token, refuses trees with symlinks, submodules or unsafe paths, and runs headless Godot: import, a one-frame smoke run, then `--export-release Web build/web/index.html`. The end of each stage's output goes to the run log. It uploads each export file and completes the run, or fails it with a code (`unsupported`, `engine_unavailable`, `source_unavailable`, `unsafe_source`, `stage_<stage>`, `no_artifacts`, `too_many_artifacts` above 20 files, `unsafe_export`, `upload_failed`, `timed_out` after 28 minutes, `agent_shutdown`, `worker_error`). Canceling the run in ProjectMind stops Godot within about 30 seconds. The work dir under `<managed root>/.pm-engine-builds/<runId>` is always removed.
+
+**Sandbox.** Every Godot command runs under macOS `sandbox-exec`: no network, no reading or writing outside the run's work dir apart from the Godot app and system libraries, no starting other programs, and no creating symlinks or hard links. Godot gets its home, caches and temp dir inside the work dir, with a copy of the Web export template. Projects whose import needs an external tool (for example `.blend` files through Blender) fail to build here.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `IMEMORY_ENGINE_BUILDS` | on | `0`/`off` stops advertising and claiming engine builds |
+| `IMEMORY_ENGINE_BUILDS` | off | `1`/`on` advertises and claims engine builds |
 | `IMEMORY_ENGINE_BUILD_POLL_MS` | `30000` | Minimum gap between claim attempts while idle |
 
 ## Safety

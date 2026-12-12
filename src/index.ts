@@ -600,7 +600,9 @@ async function main(): Promise<void> {
     enabled: engineBuildsEnabled(),
     claimIntervalMs: parseIntervalMs(process.env.IMEMORY_ENGINE_BUILD_POLL_MS, 30_000, 5_000),
   });
-  console.log(`  Engine builds: ${engineBuilds.enabled ? "on when Godot is verified (idle only)" : "off"}`);
+  console.log(
+    `  Engine builds: ${engineBuilds.enabled ? "on when Godot is verified (idle only)" : "off (IMEMORY_ENGINE_BUILDS=1 turns them on)"}`,
+  );
   try {
     const orphans = await continuousTests.reconcileOrphans();
     if (orphans > 0) console.log(`Continuous tests: cleaned ${orphans} orphaned run(s) from a previous start`);
@@ -640,6 +642,7 @@ async function main(): Promise<void> {
       }
       clearActiveJob(active.jobId);
     }
+    await engineBuilds.shutdown();
     await continuousTests.shutdown();
     await Promise.all([stopAllChildWorkers(), nodeSupervisor?.stop()]);
     await client.close().catch(() => {});
