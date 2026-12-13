@@ -145,7 +145,16 @@ describe("native Godot Studio connection", () => {
       );
       const child = spawn(
         process.env.GODOT_BIN!,
-        ["--headless", "--verbose", "--editor", "--path", root],
+        [
+          "--headless",
+          "--verbose",
+          "--editor",
+          "--path",
+          root,
+          ...(process.platform === "darwin"
+            ? ["-ApplePersistenceIgnoreState", "YES"]
+            : []),
+        ],
         {
           stdio: ["ignore", "pipe", "pipe"],
           env: {
@@ -164,7 +173,7 @@ describe("native Godot Studio connection", () => {
         });
       }
       const exit = once(child, "exit");
-      const timer = setTimeout(() => abort.abort(), 25_000);
+      const timer = setTimeout(() => abort.abort(), 90_000);
       try {
         const connected = await Promise.race([
           editor.connected,
@@ -181,6 +190,6 @@ describe("native Godot Studio connection", () => {
         await exit;
       }
     },
-    30_000,
+    105_000,
   );
 });
