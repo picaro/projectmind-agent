@@ -172,3 +172,18 @@ See [ADVANCED.md](ADVANCED.md) for detailed security information.
 ## License
 
 See [LICENSE](LICENSE) file for details.
+
+### Connect Godot to Studio
+
+Use a ProjectMind Agent paired to the project and Godot 4.4.1 with the
+[ProjectMind Godot plugin](https://github.com/picaro/iremenber/tree/main/packages/godot-editor-plugin).
+Stop the regular Agent process for this project, then run
+`projectmind-agent studio <project-slug>` in an interactive terminal. Enter
+the Godot project folder and review the local permission prompt. In Godot's
+ProjectMind dock, enter the displayed port and one-time credential, then click
+**Connect to local Agent**. Refresh the device in Connected Studio.
+
+The Agent checks editor status. It reports the connection state to the paired
+ProjectMind project. The editor channel stays on this computer and receives
+no Cloud commands. Disconnect in the Godot dock or press Ctrl+C in the
+terminal. Reconnect by running the command again and approving the folder.

@@ -2,9 +2,10 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { getAgentVersion } from "./agent-version.js";
 
-export async function connectMcpClient(mcpUrl: URL, apiKey: string): Promise<Client> {
+export async function connectMcpClient(mcpUrl: URL, apiKey: string, requestOptions?: { redirect: "error" }): Promise<Client> {
   const transport = new StreamableHTTPClientTransport(mcpUrl, {
     requestInit: {
+      ...requestOptions,
       headers: {
         Authorization: `Bearer ${apiKey}`,
       },
@@ -56,8 +57,9 @@ export async function callToolJson<T>(
   client: Client,
   name: string,
   args: Record<string, unknown>,
+  signal?: AbortSignal,
 ): Promise<T> {
-  const result = await client.callTool({ name, arguments: args });
+  const result = await client.callTool({ name, arguments: args }, undefined, signal && { signal });
   return parseToolJson<T>(
     result as { content?: Array<{ type: string; text?: string }>; isError?: boolean },
   );

@@ -1,3 +1,4 @@
+import { runConnectedStudio } from "./connected-studio.js";
 import { config as loadEnv } from "dotenv";
 import { resolve, dirname } from "node:path";
 import { credentialEnvCandidates, resolveActiveCredentialEnvPath } from "./credential-env.js";
@@ -404,6 +405,23 @@ async function main(): Promise<void> {
     process.env.IMEMORY_MCP_URL?.trim() || DEFAULT_MCP_URL,
     process.env.IMEMORY_PROJECT_SLUG?.trim() || process.env.MCP_PROJECT_SLUG?.trim(),
   );
+
+  if (command === "studio") {
+    const [slug] = args;
+    if (args.length !== 1 || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(slug) || !process.stdin.isTTY || !process.stdout.isTTY) {
+      console.error("Run projectmind-agent studio <project-slug> from a local interactive terminal.");
+      process.exitCode = 1;
+      return;
+    }
+    if (mcpUrl.protocol !== "https:" || mcpUrl.username || mcpUrl.password || mcpUrl.hash) {
+      console.error("Connected Studio requires the configured ProjectMind HTTPS endpoint.");
+      process.exitCode = 1;
+      return;
+    }
+    mcpUrl.searchParams.set("projectSlug", slug);
+    await runConnectedStudio({ mcpUrl, apiKey, slug });
+    return;
+  }
 
   if (command === "exec-job") {
     const parsed = parseExecJobArgs(args);
