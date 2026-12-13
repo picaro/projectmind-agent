@@ -121,13 +121,23 @@ describe("native Godot Studio connection", () => {
       // Drive the real dock's Connect action in the synthetic fixture.
       const connectAction = [
         "set_process(true)",
+        '\tcall_deferred("_studio_smoke_connect")',
+        "",
+        "func _studio_smoke_connect() -> void:",
+        "\tawait get_tree().create_timer(0.5).timeout",
+        '\tget_editor_interface().open_scene_from_path("res://main.tscn")',
         "\tport.value = " + editor.port,
         '\tsecret.text = "' + editor.credential + '"',
-        '\tcall_deferred("_connect_agent")',
+        '\tprint("Studio smoke: connecting from the ProjectMind dock")',
+        "\t_connect_agent()",
       ].join("\n");
       await writeFile(
         join(pluginDir, "plugin.gd"),
         plugin.replace("set_process(true)", connectAction),
+      );
+      await writeFile(
+        join(root, "main.tscn"),
+        '[gd_scene format=3]\n[node name="Main" type="Node2D"]\n',
       );
       await writeFile(
         join(root, "project.godot"),
@@ -135,7 +145,7 @@ describe("native Godot Studio connection", () => {
       );
       const child = spawn(
         process.env.GODOT_BIN!,
-        ["--headless", "--editor", "--path", root],
+        ["--headless", "--verbose", "--editor", "--path", root],
         {
           stdio: ["ignore", "pipe", "pipe"],
           env: {
