@@ -466,6 +466,7 @@ export type CliCommand =
   | "prune-worktrees"
   | "exec-job"
   | "node"
+  | "studio"
   | "help"
   | "version";
 
@@ -486,6 +487,7 @@ export function parseCliCommand(args: string[]): { command: CliCommand | null; a
       "prune-worktrees",
       "exec-job",
       "node",
+      "studio",
       "help",
       "version",
     ].includes(first)
@@ -511,6 +513,7 @@ Commands:
   prune-worktrees  Delete leftover isolated task worktrees
   exec-job         Claim and run one child job then exit (used by the parent agent)
   node             Local cloud on this computer: node pair | run | status
+  studio <project> Connect a local Godot editor for a ProjectMind project
   help             Show this help message
   version          Show version information
   

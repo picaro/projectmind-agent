@@ -146,8 +146,8 @@ async function main() {
   await mkdir(stageDir, { recursive: true });
   await mkdir(outPublic, { recursive: true });
 
-  console.log("Installing mac-agent deps…");
-  run("npm", ["ci"], { cwd: agentRoot });
+  console.log("Installing locked Agent dependencies…");
+  run("pnpm", ["install", "--frozen-lockfile"], { cwd: agentRoot });
 
   console.log("Bundling with esbuild…");
   const esbuild = require("esbuild");
