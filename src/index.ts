@@ -68,6 +68,7 @@ import {
   defaultRunnerDeps,
 } from "./continuous-test-runner.js";
 import { detectPlaywrightBrowsers, recordProjectWorkspace } from "./continuous-test-workspace.js";
+import { detectBlender, type BlenderDiscoveryResult } from "./blender-discovery.js";
 import { CONTINUOUS_TEST_AGENT_META_FLAG } from "./improvement-contracts/continuous-test-job.js";
 import {
   PROJECTM_WORKFLOW_CAPABILITY,
@@ -89,6 +90,19 @@ function cachedDockerAvailable(): boolean {
     dockerCheck = { at: Date.now(), available: detectDocker() };
   }
   return dockerCheck.available;
+}
+
+/** `Blender --version` is cached for 5 minutes; exports BLENDER_BIN for child CLI runners. */
+let blenderCheck: { at: number; result: BlenderDiscoveryResult } | null = null;
+function cachedBlenderDiscovery(): BlenderDiscoveryResult {
+  if (!blenderCheck || Date.now() - blenderCheck.at > 5 * 60_000) {
+    const result = detectBlender();
+    if (result.available && result.binaryPath && !process.env.BLENDER_BIN?.trim()) {
+      process.env.BLENDER_BIN = result.binaryPath;
+    }
+    blenderCheck = { at: Date.now(), result };
+  }
+  return blenderCheck.result;
 }
 
 const cwd = process.cwd();
@@ -196,6 +210,7 @@ async function reportHeartbeat(
   const continuousTests = continuousTestsEnabled();
   // continuousTestMedia: forces screenshot/video capture and uploads large
   // files straight to storage (the control plane shows an "update" hint otherwise).
+  const blender = cachedBlenderDiscovery();
   meta.capabilities = {
     managedClone: true,
     continuousTests,
@@ -203,6 +218,7 @@ async function reportHeartbeat(
     // .projectm CI scripts run directly on this Mac (image publishes need its Docker).
     [PROJECTM_WORKFLOW_CAPABILITY]: true,
     docker: cachedDockerAvailable(),
+    blender: blender.available,
     ...(await engineBuildCapability(engineBuildsEnabled())),
   };
   // The control plane only targets idle-time browser tests at agents that set
@@ -210,6 +226,8 @@ async function reportHeartbeat(
   meta[CONTINUOUS_TEST_AGENT_META_FLAG] = continuousTests;
   const playwrightAvailable = detectPlaywrightBrowsers();
   if (playwrightAvailable !== null) meta.playwrightAvailable = playwrightAvailable;
+  meta.blenderAvailable = blender.available;
+  meta.blenderVersion = blender.version;
 
   const response = await callToolJson<{
     agentId?: string;
