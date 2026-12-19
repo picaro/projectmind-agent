@@ -88,6 +88,37 @@ describe("native Godot Studio connection", () => {
     await frames.return?.();
   });
 
+  it("accepts a rewritten project marker that stays a plain project file", async () => {
+    const editor = await openGodotStudioConnection(root, async () => {}, abort.signal);
+    await writeFile(
+      join(root, "project.godot"),
+      'config_version=5\n[application]\nconfig/name="Studio Test rewritten"\n',
+    );
+    const peer = connect(editor.port, "127.0.0.1");
+    const frames = createInterface({ input: peer })[Symbol.asyncIterator]();
+    peer.write(
+      JSON.stringify({
+        hello: "1.0",
+        adapterVersion: "0.1.0",
+        version: "4.4.1",
+        credential: editor.credential,
+        projectRoot: root + "/",
+      }) + "\n",
+    );
+    expect(JSON.parse((await frames.next()).value!)).toEqual({ authenticated: true });
+    const request = JSON.parse((await frames.next()).value!);
+    peer.write(
+      JSON.stringify({
+        requestId: request.requestId,
+        result: { state: "ready", dirty: false },
+      }) + "\n",
+    );
+    await expect(editor.connected).resolves.toBe(true);
+    abort.abort();
+    await editor.closed;
+    await frames.return?.();
+  });
+
   it("refuses a Godot plugin when authorization is withdrawn during pairing", async () => {
     const authorize = vi.fn(async () => {});
     authorize

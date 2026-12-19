@@ -215,6 +215,7 @@ export class LocalGitSync {
         baseline: snapshot.baselineCommit,
         edits,
       });
+      await this.adapters.journal.save({ ...op, after, state: "pending" });
       await this.adapters.journal.save({ ...op, after, state: "applied" });
     });
   }
@@ -237,6 +238,35 @@ export class LocalGitSync {
       await this.adapters.restore({
         checkpoint: op.checkpoint,
         expected: op.after,
+        baseline: op.baselineCommit,
+      });
+      await this.adapters.journal.save({ ...op, state: "reverted" });
+    });
+  }
+  /** Native recovery for a pending interrupted edit. Never auto-replays the write. */
+  async recover(id: string) {
+    return this.exclusive(async () => {
+      const op = (await this.adapters.journal.load()).find((o) => o.id === id);
+      if (!op || op.state !== "pending") throw new Error("Operation is not pending recovery");
+      const review = await this.review();
+      if (review.snapshot.baselineCommit !== op.baselineCommit || review.snapshot.conflicts.length)
+        throw new Error("Manual edits or Git changes overlap; resolve without discarding files");
+      if (
+        op.after.length &&
+        op.after.some(
+          (file) => review.snapshot.workingTree.find((entry) => entry.path === file.path)?.revision !== file.revision,
+        )
+      )
+        throw new Error("Manual edits or Git changes overlap; resolve without discarding files");
+      if (!(await this.adapters.approve({ action: "revert", review, operationId: id })))
+        throw new Error("Explicit local approval required");
+      const paths = [
+        ...new Set([...(op.dirtyBefore ?? []), ...op.before, ...op.after].map((file) => file.path)),
+      ];
+      const current = await this.adapters.snapshot();
+      await this.adapters.restore({
+        checkpoint: op.checkpoint,
+        expected: current.workingTree.filter((file) => paths.includes(file.path)),
         baseline: op.baselineCommit,
       });
       await this.adapters.journal.save({ ...op, state: "reverted" });

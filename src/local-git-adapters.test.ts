@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -93,5 +93,88 @@ describe("native LocalGitAdapters", () => {
       .stdout;
     expect(committed.trim()).toBe("player.gd");
     expect(await readFile(path.join(root, "player.gd"), "utf8")).toBe("extends Node2D\n");
+  });
+
+  it("inspects an ignored .godot directory without failing the review", async () => {
+    await writeFile(path.join(root, ".gitignore"), ".godot/\n");
+    await mkdir(path.join(root, ".godot"));
+    await writeFile(path.join(root, ".godot", "editor.bin"), "cache");
+    const review = await sync().review();
+    expect(review.files.some((file) => file.file.path === ".godot" && file.file.ignored)).toBe(true);
+  });
+
+  it("refuses to create files through a symlinked parent directory", async () => {
+    await mkdir(path.join(root, "outside"));
+    await symlink(path.join(root, "outside"), path.join(root, "linked"));
+    await expect(sync().edit("op-link", [{ path: "linked/escape.gd", content: "nope\n" }])).rejects.toThrow(
+      /outside the project workspace|linked or special file/,
+    );
+  });
+
+  it("restores the original executable bit after revert", async () => {
+    const script = path.join(root, "tool.sh");
+    await writeFile(script, "#!/bin/sh\n");
+    await chmod(script, 0o755);
+    await git(["add", "tool.sh"]);
+    await git(["commit", "-m", "script"]);
+    const coordinator = sync();
+    await coordinator.edit("op-mode", [{ path: "tool.sh", content: "#!/bin/sh\necho hi\n" }]);
+    expect((await stat(script)).mode & 0o111).toBeTruthy();
+    await coordinator.revert("op-mode");
+    expect((await stat(script)).mode & 0o111).toBeTruthy();
+    expect(await readFile(script, "utf8")).toBe("#!/bin/sh\n");
+  });
+
+  it("recovers a pending interrupted edit after native approval", async () => {
+    const adapters = createLocalGitAdapters({
+      root,
+      storeDir,
+      authorize: async () => {},
+      approve: async () => true,
+    });
+    const coordinator = new LocalGitSync(adapters);
+    const apply = adapters.apply.bind(adapters);
+    adapters.apply = async (input) => {
+      await apply(input);
+      throw new Error("editor unavailable");
+    };
+    await expect(coordinator.edit("op-pending", [{ path: "player.gd", content: "extends Node2D\n" }])).rejects.toThrow(
+      "editor unavailable",
+    );
+    expect((await coordinator.review()).operations[0]?.state).toBe("pending");
+    await coordinator.recover("op-pending");
+    expect(await readFile(path.join(root, "player.gd"), "utf8")).toBe("extends Node\n");
+    expect((await coordinator.review()).operations[0]?.state).toBe("reverted");
+  });
+
+  it("refuses recovery when a later manual edit overlaps the pending operation", async () => {
+    const adapters = createLocalGitAdapters({
+      root,
+      storeDir,
+      authorize: async () => {},
+      approve: async () => true,
+    });
+    const coordinator = new LocalGitSync(adapters);
+    const apply = adapters.apply.bind(adapters);
+    adapters.apply = async (input) => {
+      const after = await apply(input);
+      await adapters.journal.save({
+        id: "op-overlap",
+        baselineCommit: input.baseline,
+        checkpoint: input.checkpoint,
+        before: input.expected,
+        after,
+        state: "pending",
+      });
+      throw new Error("editor unavailable");
+    };
+    await expect(coordinator.edit("op-overlap", [{ path: "player.gd", content: "extends Node2D\n" }])).rejects.toThrow(
+      "editor unavailable",
+    );
+    await writeFile(path.join(root, "player.gd"), "extends Node3D\n");
+    await expect(coordinator.recover("op-overlap")).rejects.toThrow(
+      "Manual edits or Git changes overlap; resolve without discarding files",
+    );
+    expect(await readFile(path.join(root, "player.gd"), "utf8")).toBe("extends Node3D\n");
   });
 });

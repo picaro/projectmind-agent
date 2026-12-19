@@ -1,8 +1,10 @@
+import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { runGit } from "./git-publish.js";
 import type {
   AgentGitOperation,
@@ -14,6 +16,8 @@ import type {
 } from "./local-git-sync.js";
 import { SENSITIVE_PATH } from "./managed-workspace.js";
 import { redactSecrets } from "./redact.js";
+
+const execFileAsync = promisify(execFile);
 
 const ENGINE_GENERATED = /(^|\/)\.godot(\/|$)/;
 const MAX_TEXT_BYTES = 64 * 1024;
@@ -78,15 +82,44 @@ function parsePorcelainZ(stdout: string): Array<{ code: string; path: string }> 
 
 async function assertInsideRoot(root: string, relative: string): Promise<string> {
   if (!safeRelative(relative)) throw new Error("Path is outside the project workspace");
-  const target = path.join(root, relative);
   const realRoot = await fs.realpath(root);
-  const parent = path.dirname(target);
-  try {
-    const realParent = await fs.realpath(parent);
-    if (realParent !== realRoot && !realParent.startsWith(realRoot + path.sep))
+  let current = realRoot;
+  for (const part of relative.split("/").slice(0, -1)) {
+    const next = path.join(current, part);
+    try {
+      const stat = await fs.lstat(next);
+      if (stat.isSymbolicLink() || !stat.isDirectory())
+        throw new Error("Path is outside the project workspace");
+      const real = await fs.realpath(next);
+      if (real !== realRoot && !real.startsWith(realRoot + path.sep))
+        throw new Error("Path is outside the project workspace");
+      current = real;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      break;
+    }
+  }
+  return path.join(realRoot, relative);
+}
+
+async function ensureParentInsideRoot(root: string, relative: string): Promise<string> {
+  const target = await assertInsideRoot(root, relative);
+  const realRoot = await fs.realpath(root);
+  let current = realRoot;
+  for (const part of relative.split("/").slice(0, -1)) {
+    const next = path.join(current, part);
+    try {
+      const stat = await fs.lstat(next);
+      if (stat.isSymbolicLink() || !stat.isDirectory())
+        throw new Error("Path is outside the project workspace");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      await fs.mkdir(next, { mode: 0o755 });
+    }
+    const real = await fs.realpath(next);
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep))
       throw new Error("Path is outside the project workspace");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    current = real;
   }
   return target;
 }
@@ -114,8 +147,9 @@ async function statPlain(root: string, relative: string): Promise<{ bytes: numbe
   const target = await assertInsideRoot(root, relative);
   try {
     const stat = await fs.lstat(target);
-    if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1)
-      throw new Error("Refusing a linked or special file");
+    if (stat.isSymbolicLink()) throw new Error("Refusing a linked or special file");
+    if (stat.isDirectory()) return { bytes: 0, mode: stat.mode };
+    if (!stat.isFile() || stat.nlink !== 1) throw new Error("Refusing a linked or special file");
     return { bytes: stat.size, mode: stat.mode };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
@@ -168,10 +202,8 @@ async function isIgnored(root: string, relative: string): Promise<boolean> {
   return (await runGit(root, ["check-ignore", "-q", "--", relative])).code === 0;
 }
 
-async function writePlain(root: string, relative: string, bytes: Buffer): Promise<void> {
-  const target = await assertInsideRoot(root, relative);
-  await fs.mkdir(path.dirname(target), { recursive: true });
-  await assertInsideRoot(root, relative);
+async function writePlain(root: string, relative: string, bytes: Buffer, mode = 0o644): Promise<void> {
+  const target = await ensureParentInsideRoot(root, relative);
   try {
     const existing = await fs.lstat(target);
     if (existing.isSymbolicLink() || !existing.isFile() || existing.nlink !== 1)
@@ -180,8 +212,9 @@ async function writePlain(root: string, relative: string, bytes: Buffer): Promis
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
   const tmp = path.join(path.dirname(target), `.pm-studio-${randomUUID()}`);
-  await fs.writeFile(tmp, bytes, { flag: "wx", mode: 0o644 });
+  await fs.writeFile(tmp, bytes, { flag: "wx", mode: mode & 0o777 });
   await fs.rename(tmp, target);
+  await fs.chmod(target, mode & 0o777);
 }
 
 async function removePlain(root: string, relative: string): Promise<void> {
@@ -196,13 +229,26 @@ async function removePlain(root: string, relative: string): Promise<void> {
   }
 }
 
-function scanText(relative: string, bytes: Buffer): void {
+function scanBytes(relative: string, bytes: Buffer): void {
   if (SENSITIVE_PATH.test(relative) || ENGINE_GENERATED.test(relative))
     throw new Error("Delivery blocked: review manual changes, conflicts, excluded files and LFS policy");
   if (bytes.subarray(0, 40).toString("utf8").startsWith("version https://git-lfs"))
     throw new Error("Delivery blocked: review manual changes, conflicts, excluded files and LFS policy");
   if (!bytes.includes(0) && redactSecrets(bytes.toString("utf8")) !== bytes.toString("utf8"))
     throw new Error("Delivery blocked: outgoing history contains excluded content");
+}
+
+async function readGitBlob(cwd: string, hash: string): Promise<Buffer | null> {
+  try {
+    const { stdout } = await execFileAsync("git", ["cat-file", "blob", hash], {
+      cwd,
+      encoding: "buffer",
+      maxBuffer: 8 * 1024 * 1024,
+    });
+    return Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout);
+  } catch {
+    return null;
+  }
 }
 
 export function createLocalGitAdapters(input: {
@@ -293,7 +339,13 @@ export function createLocalGitAdapters(input: {
     };
     for (const entry of meta.files) {
       if (entry.missing) await removePlain(root, entry.path);
-      else await writePlain(root, entry.path, await fs.readFile(path.join(dir, "files", entry.path)));
+      else
+        await writePlain(
+          root,
+          entry.path,
+          await fs.readFile(path.join(dir, "files", entry.path)),
+          entry.mode || 0o644,
+        );
     }
   }
 
@@ -394,7 +446,8 @@ export function createLocalGitAdapters(input: {
             if (edit.content === null) await removePlain(root, edit.path);
             else {
               const bytes = typeof edit.content === "string" ? Buffer.from(edit.content) : Buffer.from(edit.content);
-              await writePlain(root, edit.path, bytes);
+              const existing = await readPlainFile(root, edit.path);
+              await writePlain(root, edit.path, bytes, existing?.mode ?? 0o644);
             }
             const index = (await runGit(root, ["ls-files", "-s", "--", edit.path])).stdout.trim();
             after.push(await describeFile(root, edit.path, index, false));
@@ -435,7 +488,7 @@ export function createLocalGitAdapters(input: {
         if (action === "commit") {
           for (const relative of paths) {
             const file = await readPlainFile(root, relative);
-            if (file) scanText(relative, file.bytes);
+            if (file) scanBytes(relative, file.bytes);
           }
           await git(root, ["add", "--", ...paths]);
           await git(root, ["commit", "--only", "-m", "ProjectMind local editor delivery", "--", ...paths]);
@@ -447,8 +500,8 @@ export function createLocalGitAdapters(input: {
           if (!relative) continue;
           if (!safeRelative(relative) || SENSITIVE_PATH.test(relative) || ENGINE_GENERATED.test(relative))
             throw new Error("Delivery blocked: outgoing history contains excluded content");
-          const blob = await runGit(root, ["cat-file", "-p", line.slice(0, 40)]);
-          if (blob.code === 0) scanText(relative, Buffer.from(blob.stdout, "utf8"));
+          const blob = await readGitBlob(root, line.slice(0, 40));
+          if (blob) scanBytes(relative, blob);
         }
         await git(root, ["push"]);
       });

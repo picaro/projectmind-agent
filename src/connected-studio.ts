@@ -10,11 +10,28 @@ import {
   openGodotStudioConnection,
   selectGodotProject,
 } from "./godot-studio-connection.js";
+import {
+  openConnectedStudioDesktopShell,
+  studioAllowedOrigins,
+  studioGameUrl,
+} from "./connected-studio-desktop-shell.js";
 import { createLocalGitAdapters } from "./local-git-adapters.js";
 import { LocalGitSync } from "./local-git-sync.js";
 import { runClaimedLocalEngineBuild, runLocalGodotWebExport } from "./local-engine-build.js";
 import { collectMachineInfo } from "./machine.js";
 import { callToolJson, connectMcpClient } from "./mcp-client.js";
+
+export function studioMcpEndpointAllowed(mcpUrl: URL): boolean {
+  if (mcpUrl.username || mcpUrl.password || mcpUrl.hash) return false;
+  if (mcpUrl.protocol === "https:") return true;
+  return (
+    mcpUrl.protocol === "http:" &&
+    (mcpUrl.hostname === "localhost" ||
+      mcpUrl.hostname === "127.0.0.1" ||
+      mcpUrl.hostname === "::1" ||
+      mcpUrl.hostname === "[::1]")
+  );
+}
 
 const HEARTBEAT_MS = 10_000;
 const REQUEST_MS = 8_000;
@@ -22,6 +39,9 @@ const SESSION_MS = 15 * 60_000;
 const PAIRING_MS = 2 * 60_000;
 
 const projectSchema = z.object({ projectId: z.uuid(), slug: z.string() });
+const projectContextSchema = z.object({
+  project: z.object({ domain: z.string().nullable().optional() }).optional(),
+});
 const heartbeatSchema = z.object({
   projectId: z.uuid(),
   agentId: z.string().optional(),
@@ -47,6 +67,7 @@ export async function runConnectedStudio(input: {
   let terminal: ReturnType<typeof createInterface> | undefined;
   let sessionTimer: ReturnType<typeof setTimeout> | undefined;
   let pairingTimer: ReturnType<typeof setTimeout> | undefined;
+  let desktopShell: { close: () => Promise<void> } | undefined;
 
   try {
     const connection = await connectMcpClient(input.mcpUrl, input.apiKey, {
@@ -59,6 +80,20 @@ export async function runConnectedStudio(input: {
       await callToolJson(connection, "getCurrentProject", {}, requestSignal()),
     );
     if (project.slug !== input.slug) throw new Error("Unexpected project.");
+    let projectDomain: string | null = "game";
+    try {
+      const context = projectContextSchema.parse(
+        await callToolJson(
+          connection,
+          "getProjectContext",
+          { projectSlug: project.slug },
+          requestSignal(),
+        ),
+      );
+      projectDomain = context.project?.domain ?? "game";
+    } catch {
+      projectDomain = "game";
+    }
 
     const device = collectMachineInfo();
     let workerId: string | null = null;
@@ -159,6 +194,7 @@ export async function runConnectedStudio(input: {
       git: {
         inspect: () => git.review(),
         revert: (operationId) => git.revert(operationId),
+        recover: (operationId) => git.recover(operationId),
         deliver: (action) => git.deliver(action),
       },
       live: () => live,
@@ -168,8 +204,24 @@ export async function runConnectedStudio(input: {
       await heartbeat(false, AbortSignal.timeout(REQUEST_MS));
     };
     await heartbeat(true, requestSignal());
+    const studioUrl = studioGameUrl(input.mcpUrl, project.slug, projectDomain);
+    const openDesktopShell = async () => {
+      await desktopShell?.close().catch(() => {});
+      desktopShell = await openConnectedStudioDesktopShell({
+        studioUrl,
+        allowedOrigins: studioAllowedOrigins(input.mcpUrl, studioUrl),
+        host,
+        signal: abort.signal,
+      });
+    };
+    try {
+      await openDesktopShell();
+      console.log("Opened the trusted Studio desktop shell with this session's review host.");
+    } catch {
+      console.log("Studio desktop shell unavailable. Type open after installing Chrome.");
+    }
     console.log(
-      "Godot connected. Review stays on this computer. Type inspect, tree, play, stop, git, export, claim-build, or quit.",
+      "Godot connected. Review stays on this computer. Type inspect, tree, play, stop, git, recover <id>, export, claim-build, open, or quit.",
     );
     const beat = (async () => {
       while (!abort.signal.aborted) {
@@ -178,11 +230,8 @@ export async function runConnectedStudio(input: {
       }
     })();
     while (!abort.signal.aborted) {
-      const command = (
-        await terminal.question("studio> ", { signal: abort.signal })
-      )
-        .trim()
-        .toLowerCase();
+      const raw = (await terminal.question("studio> ", { signal: abort.signal })).trim();
+      const command = raw.toLowerCase();
       if (!command || command === "quit") break;
       try {
         if (command === "inspect") {
@@ -211,6 +260,15 @@ export async function runConnectedStudio(input: {
           );
         } else if (command === "git") {
           console.log(JSON.stringify(await host.git.inspect(), null, 2));
+        } else if (command === "recover" || command.startsWith("recover ")) {
+          const operationId = raw.slice(raw.toLowerCase().indexOf("recover") + "recover".length).trim();
+          if (!operationId) throw new Error("Operation is not pending recovery");
+          if (!host.git.recover) throw new Error("Unavailable capability");
+          await host.git.recover(operationId);
+          console.log("Recovered pending operation " + operationId);
+        } else if (command === "open") {
+          await openDesktopShell();
+          console.log("Opened the trusted Studio desktop shell.");
         } else if (command === "export") {
           console.log(
             JSON.stringify(
@@ -240,13 +298,16 @@ export async function runConnectedStudio(input: {
             }),
           );
         } else {
-          console.log("Unknown command. Use inspect, tree, play, stop, git, export, claim-build, or quit.");
+          console.log(
+            "Unknown command. Use inspect, tree, play, stop, git, recover <id>, export, claim-build, open, or quit.",
+          );
         }
       } catch {
         console.error("Operation refused or interrupted. Files are preserved.");
       }
     }
     abort.abort();
+    await desktopShell?.close().catch(() => {});
     await beat.catch(() => {});
   } catch {
     if (!abort.signal.aborted) {
@@ -259,6 +320,7 @@ export async function runConnectedStudio(input: {
     stop();
     clearTimeout(pairingTimer);
     clearTimeout(sessionTimer);
+    await desktopShell?.close().catch(() => {});
     terminal?.close();
     await clearSession?.().catch(() => {});
     await client?.close().catch(() => {});
