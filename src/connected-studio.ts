@@ -10,6 +10,9 @@ import {
   openGodotStudioConnection,
   selectGodotProject,
 } from "./godot-studio-connection.js";
+import { createLocalGitAdapters } from "./local-git-adapters.js";
+import { LocalGitSync } from "./local-git-sync.js";
+import { runClaimedLocalEngineBuild, runLocalGodotWebExport } from "./local-engine-build.js";
 import { collectMachineInfo } from "./machine.js";
 import { callToolJson, connectMcpClient } from "./mcp-client.js";
 
@@ -21,7 +24,9 @@ const PAIRING_MS = 2 * 60_000;
 const projectSchema = z.object({ projectId: z.uuid(), slug: z.string() });
 const heartbeatSchema = z.object({
   projectId: z.uuid(),
+  agentId: z.string().optional(),
   agent: z.object({
+    id: z.string().optional(),
     enabled: z.literal(true),
     agent_key: z.string(),
     owner_user_email: z.string().min(1),
@@ -56,6 +61,7 @@ export async function runConnectedStudio(input: {
     if (project.slug !== input.slug) throw new Error("Unexpected project.");
 
     const device = collectMachineInfo();
+    let workerId: string | null = null;
     const heartbeat = async (paired: boolean, signal: AbortSignal) => {
       const response = heartbeatSchema.parse(
         await callToolJson(
@@ -84,6 +90,7 @@ export async function runConnectedStudio(input: {
         response.agent.agent_key !== device.agentKey
       )
         throw new Error("Unexpected device registration.");
+      workerId = response.agentId ?? response.agent.id ?? workerId;
     };
 
     await heartbeat(false, requestSignal());
@@ -129,6 +136,13 @@ export async function runConnectedStudio(input: {
       sessionId,
       revoked: false,
     };
+    const git = new LocalGitSync(
+      createLocalGitAdapters({
+        root,
+        authorize: () => heartbeat(true, requestSignal()),
+        approve: (prompt) => nativeApprove(terminal!, prompt, abort.signal),
+      }),
+    );
     const host = bindConnectedStudioReviewHost({
       projectSlug: project.slug,
       deviceId: device.agentKey,
@@ -143,15 +157,9 @@ export async function runConnectedStudio(input: {
         ),
       signal: abort.signal,
       git: {
-        inspect: async () => {
-          throw new Error("Local Git review is bound in a later Connected Studio task.");
-        },
-        revert: async () => {
-          throw new Error("Local Git review is bound in a later Connected Studio task.");
-        },
-        deliver: async () => {
-          throw new Error("Local Git review is bound in a later Connected Studio task.");
-        },
+        inspect: () => git.review(),
+        revert: (operationId) => git.revert(operationId),
+        deliver: (action) => git.deliver(action),
       },
       live: () => live,
     });
@@ -161,7 +169,7 @@ export async function runConnectedStudio(input: {
     };
     await heartbeat(true, requestSignal());
     console.log(
-      "Godot connected. Review stays on this computer. Type inspect, tree, play, stop, or quit.",
+      "Godot connected. Review stays on this computer. Type inspect, tree, play, stop, git, export, claim-build, or quit.",
     );
     const beat = (async () => {
       while (!abort.signal.aborted) {
@@ -201,8 +209,38 @@ export async function runConnectedStudio(input: {
           console.log(
             JSON.stringify(await host.invoke({ command: "play.stop", params: {} }), null, 2),
           );
+        } else if (command === "git") {
+          console.log(JSON.stringify(await host.git.inspect(), null, 2));
+        } else if (command === "export") {
+          console.log(
+            JSON.stringify(
+              await runLocalGodotWebExport({
+                root,
+                authorize: () => heartbeat(true, requestSignal()),
+                approve: () =>
+                  nativeApprove(terminal!, "Approve native Web export for this Godot project?", abort.signal),
+                signal: abort.signal,
+              }),
+              null,
+              2,
+            ),
+          );
+        } else if (command === "claim-build") {
+          console.log(
+            await runClaimedLocalEngineBuild({
+              call: (name, args) => callToolJson(connection, name, args, requestSignal()),
+              agentKey: device.agentKey,
+              workerId,
+              projectId: project.projectId,
+              root,
+              authorize: () => heartbeat(true, requestSignal()),
+              approve: () =>
+                nativeApprove(terminal!, "Approve native claimed local build for this project?", abort.signal),
+              signal: abort.signal,
+            }),
+          );
         } else {
-          console.log("Unknown command. Use inspect, tree, play, stop, or quit.");
+          console.log("Unknown command. Use inspect, tree, play, stop, git, export, claim-build, or quit.");
         }
       } catch {
         console.error("Operation refused or interrupted. Files are preserved.");

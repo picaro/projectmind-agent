@@ -105,15 +105,15 @@ export function bindConnectedStudioReviewHost(input: {
         await assertLive();
         return input.git.inspect();
       },
-      revert: async (operationId) => {
+      revert: async (operationId: string) => {
         await assertLive();
-        if (!(await input.approve("edits.undo"))) throw new Error("Native approval required");
         await input.git.revert(operationId);
-      },
-      deliver: async (action) => {
         await assertLive();
-        if (!(await input.approve("edits.apply"))) throw new Error("Native approval required");
+      },
+      deliver: async (action: "commit" | "push") => {
+        await assertLive();
         await input.git.deliver(action);
+        await assertLive();
       },
     }),
   });
