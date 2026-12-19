@@ -52,6 +52,7 @@ projectmind-agent runners  # List available AI assistant integrations
 projectmind-agent node pair    # Pair this computer for local cloud (one time)
 projectmind-agent node status  # Pairing, Docker socket and cloudflared
 projectmind-agent help     # Show help information
+projectmind-agent studio <project>  # Pair a local Godot 4.4.1 editor and review it natively
 ```
 
 ## Local cloud (personal hosting node)

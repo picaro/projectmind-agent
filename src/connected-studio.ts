@@ -1,6 +1,11 @@
+import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
+import {
+  bindConnectedStudioReviewHost,
+  nativeApprove,
+} from "./connected-studio-review-host.js";
 import {
   openGodotStudioConnection,
   selectGodotProject,
@@ -98,14 +103,13 @@ export async function runConnectedStudio(input: {
         "? [y/N] ",
       { signal: abort.signal },
     );
-    terminal.close();
-    terminal = undefined;
     if (!/^y(es)?$/i.test(approved.trim())) return;
 
     pairingTimer = setTimeout(stop, PAIRING_MS);
+    let paired = false;
     const editor = await openGodotStudioConnection(
       root,
-      () => heartbeat(false, requestSignal()),
+      () => heartbeat(paired, requestSignal()),
       abort.signal,
     );
     console.log(
@@ -114,18 +118,98 @@ export async function runConnectedStudio(input: {
     );
     console.log(editor.credential);
     if (!(await editor.connected)) return;
+    paired = true;
     clearTimeout(pairingTimer);
     sessionTimer = setTimeout(stop, SESSION_MS);
     void editor.closed.then(stop, stop);
-    clearSession = () => heartbeat(false, AbortSignal.timeout(REQUEST_MS));
+    const sessionId = randomUUID();
+    const live = {
+      projectSlug: project.slug,
+      deviceId: device.agentKey,
+      sessionId,
+      revoked: false,
+    };
+    const host = bindConnectedStudioReviewHost({
+      projectSlug: project.slug,
+      deviceId: device.agentKey,
+      sessionId,
+      channel: editor,
+      authorize: () => heartbeat(true, requestSignal()),
+      approve: (command) =>
+        nativeApprove(
+          terminal!,
+          "Approve native " + command + " for this Godot session?",
+          abort.signal,
+        ),
+      signal: abort.signal,
+      git: {
+        inspect: async () => {
+          throw new Error("Local Git review is bound in a later Connected Studio task.");
+        },
+        revert: async () => {
+          throw new Error("Local Git review is bound in a later Connected Studio task.");
+        },
+        deliver: async () => {
+          throw new Error("Local Git review is bound in a later Connected Studio task.");
+        },
+      },
+      live: () => live,
+    });
+    clearSession = async () => {
+      live.revoked = true;
+      await heartbeat(false, AbortSignal.timeout(REQUEST_MS));
+    };
     await heartbeat(true, requestSignal());
     console.log(
-      "Godot connected. Refresh Connected Studio. Disconnect in Godot or press Ctrl+C.",
+      "Godot connected. Review stays on this computer. Type inspect, tree, play, stop, or quit.",
     );
+    const beat = (async () => {
+      while (!abort.signal.aborted) {
+        await delay(HEARTBEAT_MS, undefined, { signal: abort.signal });
+        await heartbeat(true, requestSignal());
+      }
+    })();
     while (!abort.signal.aborted) {
-      await delay(HEARTBEAT_MS, undefined, { signal: abort.signal });
-      await heartbeat(true, requestSignal());
+      const command = (
+        await terminal.question("studio> ", { signal: abort.signal })
+      )
+        .trim()
+        .toLowerCase();
+      if (!command || command === "quit") break;
+      try {
+        if (command === "inspect") {
+          console.log(
+            JSON.stringify(
+              await host.invoke({ command: "scene.list", params: { limit: 100 } }),
+              null,
+              2,
+            ),
+          );
+        } else if (command === "tree") {
+          console.log(
+            JSON.stringify(
+              await host.invoke({ command: "scene.tree", params: { limit: 1000 } }),
+              null,
+              2,
+            ),
+          );
+        } else if (command === "play") {
+          console.log(
+            JSON.stringify(await host.invoke({ command: "play.start", params: {} }), null, 2),
+          );
+        } else if (command === "stop") {
+          console.log(
+            JSON.stringify(await host.invoke({ command: "play.stop", params: {} }), null, 2),
+          );
+        } else {
+          console.log("Unknown command. Use inspect, tree, play, stop, or quit.");
+        }
+      } catch {
+        console.error("Operation refused or interrupted. Files are preserved.");
+      }
     }
+    abort.abort();
+    await beat.catch(() => {});
   } catch {
     if (!abort.signal.aborted) {
       console.error(
