@@ -24,6 +24,7 @@ export type ConnectedStudioReviewHost = {
   git: {
     inspect(): Promise<unknown>;
     revert(operationId: string): Promise<void>;
+    recover?(operationId: string): Promise<void>;
     deliver(action: "commit" | "push"): Promise<void>;
   };
 };
@@ -108,6 +109,12 @@ export function bindConnectedStudioReviewHost(input: {
       revert: async (operationId: string) => {
         await assertLive();
         await input.git.revert(operationId);
+        await assertLive();
+      },
+      recover: async (operationId: string) => {
+        await assertLive();
+        if (!input.git.recover) throw new Error("Unavailable capability");
+        await input.git.recover(operationId);
         await assertLive();
       },
       deliver: async (action: "commit" | "push") => {

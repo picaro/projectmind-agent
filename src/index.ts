@@ -1,4 +1,4 @@
-import { runConnectedStudio } from "./connected-studio.js";
+import { runConnectedStudio, studioMcpEndpointAllowed } from "./connected-studio.js";
 import { config as loadEnv } from "dotenv";
 import { resolve, dirname } from "node:path";
 import { credentialEnvCandidates, resolveActiveCredentialEnvPath } from "./credential-env.js";
@@ -469,8 +469,8 @@ async function main(): Promise<void> {
       process.exitCode = 1;
       return;
     }
-    if (mcpUrl.protocol !== "https:" || mcpUrl.username || mcpUrl.password || mcpUrl.hash) {
-      console.error("Connected Studio requires the configured ProjectMind HTTPS endpoint.");
+    if (!studioMcpEndpointAllowed(mcpUrl)) {
+      console.error("Connected Studio requires HTTPS, or HTTP on localhost for development.");
       process.exitCode = 1;
       return;
     }

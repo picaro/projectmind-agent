@@ -1,9 +1,13 @@
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import {
   discoverEngineBuildCapabilities,
   GODOT_PINNED_VERSION,
+  godotWebTemplatePath,
 } from "./engine-build-capabilities.js";
 import {
   collectExportFiles,
@@ -16,6 +20,7 @@ import {
 import { sandboxArgv, sandboxEnv } from "./engine-build-sandbox.js";
 import { runGit } from "./git-publish.js";
 
+const execFileAsync = promisify(execFile);
 const EXPORT_TIMEOUT_MS = 15 * 60_000;
 const WEB_OUTPUT = "build/web/index.html";
 const BUILD_HOME = ".godot/projectmind-build";
@@ -25,6 +30,16 @@ export type LocalEngineBuildProgress = {
   percent: number;
 };
 
+function skipSourcePath(relative: string): boolean {
+  return (
+    !relative ||
+    relative === "build" ||
+    relative.startsWith("build/") ||
+    relative.startsWith(".godot/") ||
+    relative.endsWith(".import")
+  );
+}
+
 async function sourceFingerprint(root: string): Promise<string> {
   const head = await runGit(root, ["rev-parse", "HEAD"]);
   const status = await runGit(root, ["status", "--porcelain=v1", "-z", "-uall"]);
@@ -32,11 +47,32 @@ async function sourceFingerprint(root: string): Promise<string> {
   hash.update(head.stdout);
   for (const entry of status.stdout.split("\0")) {
     const relative = entry.slice(3);
-    if (!relative || relative === "build" || relative.startsWith("build/") || relative.startsWith(".godot/"))
-      continue;
-    hash.update(entry);
+    if (skipSourcePath(relative)) continue;
+    hash.update(entry.slice(0, 3));
+    hash.update(relative);
+    try {
+      const { stdout } = await execFileAsync("git", ["hash-object", "--", relative], {
+        cwd: root,
+        encoding: "utf8",
+      });
+      hash.update(String(stdout).trim());
+    } catch {
+      hash.update("missing");
+    }
   }
   return hash.digest("hex");
+}
+
+async function installSandboxedTemplate(home: string): Promise<void> {
+  const source = godotWebTemplatePath(os.homedir());
+  const destination = godotWebTemplatePath(home);
+  try {
+    await fs.access(source);
+  } catch {
+    throw new Error("User setup required: install Godot 4.4.1 and export templates");
+  }
+  await fs.mkdir(path.dirname(destination), { recursive: true });
+  await fs.copyFile(source, destination);
 }
 
 async function runGodot(argv: string[], root: string, signal: AbortSignal): Promise<void> {
@@ -44,6 +80,7 @@ async function runGodot(argv: string[], root: string, signal: AbortSignal): Prom
   const tmp = path.join(root, BUILD_HOME, "tmp");
   await fs.mkdir(home, { recursive: true });
   await fs.mkdir(tmp, { recursive: true });
+  await installSandboxedTemplate(home);
   const command = process.platform === "darwin" ? sandboxArgv(argv, root) : argv;
   const env = sandboxEnv(
     Object.fromEntries(
@@ -166,15 +203,21 @@ export async function runClaimedLocalEngineBuild(input: {
     return "failed";
   }
   await api.start(run);
+  const cancel = new AbortController();
+  const signal = AbortSignal.any([input.signal, cancel.signal]);
   try {
     await runLocalGodotWebExport({
       root: input.root,
       authorize: input.authorize,
       approve: input.approve,
       progress: async (event) => {
-        await api.log(run, "system", `${event.stage} ${event.percent}%`);
+        const status = await api.log(run, "system", `${event.stage} ${event.percent}%`);
+        if (!status.active) {
+          cancel.abort();
+          throw new Error("Local export canceled");
+        }
       },
-      signal: input.signal,
+      signal,
     });
     const collected = collectExportFiles(input.root, path.join(input.root, "build", "web"));
     if (!("files" in collected)) throw new Error(collected.message);
@@ -186,7 +229,7 @@ export async function runClaimedLocalEngineBuild(input: {
   } catch (error) {
     await api.fail(
       run,
-      input.signal.aborted ? "canceled" : "local_export_failed",
+      signal.aborted ? "canceled" : "local_export_failed",
       error instanceof Error ? error.message : "Local export failed",
     );
     return "failed";

@@ -65,7 +65,6 @@ export async function openGodotStudioConnection(
   if ((await selectGodotProject(root)) !== root)
     throw new Error("Project folder moved.");
   const markerPath = join(root, "project.godot");
-  const marker = await lstat(markerPath);
   const credential = randomBytes(32).toString("base64url");
   const hash = (value: string) => createHash("sha256").update(value).digest();
   const credentialHash = hash(credential);
@@ -173,12 +172,10 @@ export async function openGodotStudioConnection(
           if ((await selectGodotProject(root)) !== root)
             throw new Error("Project folder moved.");
           const current = await lstat(markerPath);
-          if (
-            !current.isFile() ||
-            current.nlink !== 1 ||
-            current.dev !== marker.dev ||
-            current.ino !== marker.ino
-          )
+          // Godot's graphical editor rewrites project.godot on startup, so the
+          // inode captured when the listener opened is not stable. Keep the
+          // path, file type and link-count checks that stop a swapped marker.
+          if (!current.isFile() || current.nlink !== 1)
             throw new Error("Project marker changed.");
           if (stopped || socket.destroyed || peer !== socket) return;
 

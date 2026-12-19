@@ -14,6 +14,7 @@ const PROFILE = `(version 1)
 (allow signal (target same-sandbox))
 (allow process-info* (target same-sandbox))
 (allow sysctl-read)
+(allow system-info)
 (allow file-read-metadata)
 (allow process-exec (literal (param "ENGINE")))
 (allow file-read*
@@ -29,8 +30,15 @@ const PROFILE = `(version 1)
   (literal "/dev/random")
   (literal "/dev/urandom"))
 ;; /System/Volumes/Data is a second path to the whole data volume, home folder included.
-(deny file-read* (subpath "/System/Volumes"))
+;; Cryptex dyld lives under /System/Volumes/Preboot and must remain readable on macOS.
+(deny file-read* (subpath "/System/Volumes/Data"))
 (allow file-read-metadata)
+(allow file-read* (subpath "/System/Volumes/Preboot/Cryptexes"))
+(allow file-read* (literal "/dev/dtracehelper"))
+(allow file-write-data (literal "/dev/dtracehelper"))
+(allow file-read* (literal "/Library/Preferences/.GlobalPreferences.plist"))
+(allow file-read* (literal "/Library/Managed Preferences"))
+(allow file-read* (regex #"^/Library/Managed Preferences/.+/.GlobalPreferences.plist$"))
 (allow file-read* (subpath (param "ENGINE_ROOT")) (subpath (param "WORK")))
 (allow file-map-executable (subpath "/System/Library") (subpath "/usr/lib") (subpath (param "ENGINE_ROOT")))
 (allow file-write* (subpath (param "WORK")))
@@ -41,7 +49,11 @@ const PROFILE = `(version 1)
 (allow mach-lookup
   (global-name "com.apple.system.opendirectoryd.libinfo")
   (global-name "com.apple.system.logger")
-  (global-name "com.apple.system.notification_center"))
+  (global-name "com.apple.logd")
+  (global-name "com.apple.system.notification_center")
+  (global-name "com.apple.coreservices.launchservicesd")
+  (global-name "com.apple.distributed_notifications@Uv3"))
+(allow ipc-posix-shm-read-data (ipc-posix-name "apple.shm.notification_center"))
 `;
 
 /** The `.app` bundle holding the engine binary, or the binary itself. */
