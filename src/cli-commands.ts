@@ -464,6 +464,7 @@ export type CliCommand =
   | "test"
   | "runners"
   | "prune-worktrees"
+  | "prune-checkouts"
   | "exec-job"
   | "node"
   | "studio"
@@ -485,6 +486,7 @@ export function parseCliCommand(args: string[]): { command: CliCommand | null; a
       "test",
       "runners",
       "prune-worktrees",
+      "prune-checkouts",
       "exec-job",
       "node",
       "studio",
@@ -511,6 +513,7 @@ Commands:
   test             Test all configured runners
   runners          List available runners
   prune-worktrees  Delete leftover isolated task worktrees
+  prune-checkouts  Delete managed checkouts whose project is gone, or spare clones
   exec-job         Claim and run one child job then exit (used by the parent agent)
   node             Local cloud on this computer: node pair | run | status
   studio <project> Connect a local Godot editor for a ProjectMind project
@@ -528,6 +531,7 @@ Examples:
   projectmind-agent setup        # Configure allowlist / runners
   projectmind-agent doctor            # Check for issues
   projectmind-agent prune-worktrees   # Free disk from leftover task checkouts
+  projectmind-agent prune-checkouts   # Remove checkouts for deleted projects
   projectmind-agent exec-job --jobId <uuid>
   projectmind-agent test              # Test all runners
 
