@@ -53,6 +53,10 @@ describe("Connected Studio desktop shell", () => {
     expect(source).toContain("https://games.projectm.dev");
     expect(source).toContain("location.origin");
     expect(source).not.toContain("localStorage");
+    expect(source.indexOf("if (window[\"__PROJECTMIND_CONNECTED_STUDIO_HOST__\"]) return;")).toBeGreaterThan(-1);
+    expect(source.indexOf("if (window[\"__PROJECTMIND_CONNECTED_STUDIO_HOST__\"]) return;")).toBeLessThan(
+      source.indexOf("window.__pmStudioResolve"),
+    );
   });
 
   it("allows HTTPS MCP endpoints and localhost HTTP for development only", () => {

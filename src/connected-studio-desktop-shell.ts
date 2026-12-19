@@ -133,6 +133,7 @@ export function buildConnectedStudioInjectScript(
 ): string {
   return `(() => {
     if (!${JSON.stringify(allowedOrigins)}.includes(location.origin)) return;
+    if (window[${JSON.stringify(HOST_KEY)}]) return;
     const pending = new Map();
     window.__pmStudioResolve = (id, ok, value) => {
       const waiter = pending.get(id);
@@ -146,7 +147,6 @@ export function buildConnectedStudioInjectScript(
       pending.set(id, { resolve, reject });
       window.${BINDING}(JSON.stringify({ id, method, args }));
     });
-    if (window[${JSON.stringify(HOST_KEY)}]) return;
     const host = Object.freeze({
       projectSlug: ${JSON.stringify(host.projectSlug)},
       deviceId: ${JSON.stringify(host.deviceId)},
