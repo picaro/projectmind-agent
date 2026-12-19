@@ -64,4 +64,34 @@ describe("Connected Studio review host", () => {
     );
     expect(request).not.toHaveBeenCalled();
   });
+
+  it("lets play.stop run without a second native approval", async () => {
+    const approve = vi.fn(async () => false);
+    const request = vi.fn(async () => ({ result: { stopped: true } }));
+    const host = bindConnectedStudioReviewHost({
+      projectSlug: "game",
+      deviceId: "device",
+      sessionId: "session",
+      channel: { request },
+      authorize: async () => {},
+      approve,
+      signal: new AbortController().signal,
+      git: {
+        inspect: async () => ({}),
+        revert: async () => {},
+        deliver: async () => {},
+      },
+      live: () => ({
+        projectSlug: "game",
+        deviceId: "device",
+        sessionId: "session",
+        revoked: false,
+      }),
+    });
+    await expect(host.invoke({ command: "play.stop", params: {} })).resolves.toEqual({
+      stopped: true,
+    });
+    expect(approve).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledOnce();
+  });
 });

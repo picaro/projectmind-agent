@@ -86,7 +86,7 @@ export function bindConnectedStudioReviewHost(input: {
       await assertLive();
       if (!(GODOT_STUDIO_CAPABILITIES as readonly string[]).includes(request.command))
         throw new Error("Unavailable capability");
-      if (WRITE_COMMANDS.has(request.command)) {
+      if (WRITE_COMMANDS.has(request.command) && request.command !== "play.stop") {
         if (!(await input.approve(request.command)))
           throw new Error("Native approval required");
         await assertLive();
