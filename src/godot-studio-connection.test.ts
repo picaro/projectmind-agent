@@ -71,6 +71,18 @@ describe("native Godot Studio connection", () => {
     );
     await expect(editor.connected).resolves.toBe(true);
     expect(authorize).toHaveBeenCalledTimes(2);
+    const listed = editor.request("scene.list", { limit: 10 }, abort.signal);
+    const command = JSON.parse((await frames.next()).value!);
+    expect(command).toMatchObject({ command: "scene.list", params: { limit: 10 } });
+    peer.write(
+      JSON.stringify({
+        requestId: command.requestId,
+        result: { revision: 1, scenes: [] },
+      }) + "\n",
+    );
+    await expect(listed).resolves.toMatchObject({
+      result: { revision: 1, scenes: [] },
+    });
     abort.abort();
     await editor.closed;
     await frames.return?.();
