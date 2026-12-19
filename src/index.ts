@@ -775,7 +775,14 @@ async function main(): Promise<void> {
 
   let lastCheckoutPruneAt = 0;
   const pruneCheckouts = async (force: boolean) => {
-    if (runState.busy || continuousTests.isRunning() || engineBuilds.isRunning()) return;
+    if (
+      runState.busy ||
+      liveChildWorkerCount() > 0 ||
+      continuousTests.isRunning() ||
+      engineBuilds.isRunning()
+    ) {
+      return;
+    }
     const now = Date.now();
     if (!force && now - lastCheckoutPruneAt < MANAGED_CHECKOUT_PRUNE_INTERVAL_MS) return;
     lastCheckoutPruneAt = now;

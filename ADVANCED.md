@@ -108,8 +108,8 @@ creates it under `IMEMORY_MANAGED_WORKSPACE_ROOT`
 - `projectmind-agent prune-checkouts` asks the control plane which managed
   checkouts are safe to delete (deleted projects, spare clones), then removes
   only direct children of the managed root. The long-running agent also runs
-  that pass hourly while idle. Task worktrees under `.pm-task-workspaces` stay
-  on the separate `prune-worktrees` command.
+  that pass hourly while idle and no child workers are running. Task worktrees
+  under `.pm-task-workspaces` stay on the separate `prune-worktrees` command.
 - An allowlisted (user-configured) checkout is never hard-reset while dirty.
   Prepare and post-job cleanup switch it back to the default branch, auto-stashing
   any leftover dirty work so the next job is not blocked. Recover stashes with
