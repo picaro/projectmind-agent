@@ -146,4 +146,35 @@ describe("native LocalGitAdapters", () => {
     expect(await readFile(path.join(root, "player.gd"), "utf8")).toBe("extends Node\n");
     expect((await coordinator.review()).operations[0]?.state).toBe("reverted");
   });
+
+  it("refuses recovery when a later manual edit overlaps the pending operation", async () => {
+    const adapters = createLocalGitAdapters({
+      root,
+      storeDir,
+      authorize: async () => {},
+      approve: async () => true,
+    });
+    const coordinator = new LocalGitSync(adapters);
+    const apply = adapters.apply.bind(adapters);
+    adapters.apply = async (input) => {
+      const after = await apply(input);
+      await adapters.journal.save({
+        id: "op-overlap",
+        baselineCommit: input.baseline,
+        checkpoint: input.checkpoint,
+        before: input.expected,
+        after,
+        state: "pending",
+      });
+      throw new Error("editor unavailable");
+    };
+    await expect(coordinator.edit("op-overlap", [{ path: "player.gd", content: "extends Node2D\n" }])).rejects.toThrow(
+      "editor unavailable",
+    );
+    await writeFile(path.join(root, "player.gd"), "extends Node3D\n");
+    await expect(coordinator.recover("op-overlap")).rejects.toThrow(
+      "Manual edits or Git changes overlap; resolve without discarding files",
+    );
+    expect(await readFile(path.join(root, "player.gd"), "utf8")).toBe("extends Node3D\n");
+  });
 });

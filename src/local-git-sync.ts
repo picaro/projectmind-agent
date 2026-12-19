@@ -215,6 +215,7 @@ export class LocalGitSync {
         baseline: snapshot.baselineCommit,
         edits,
       });
+      await this.adapters.journal.save({ ...op, after, state: "pending" });
       await this.adapters.journal.save({ ...op, after, state: "applied" });
     });
   }
@@ -249,6 +250,13 @@ export class LocalGitSync {
       if (!op || op.state !== "pending") throw new Error("Operation is not pending recovery");
       const review = await this.review();
       if (review.snapshot.baselineCommit !== op.baselineCommit || review.snapshot.conflicts.length)
+        throw new Error("Manual edits or Git changes overlap; resolve without discarding files");
+      if (
+        op.after.length &&
+        op.after.some(
+          (file) => review.snapshot.workingTree.find((entry) => entry.path === file.path)?.revision !== file.revision,
+        )
+      )
         throw new Error("Manual edits or Git changes overlap; resolve without discarding files");
       if (!(await this.adapters.approve({ action: "revert", review, operationId: id })))
         throw new Error("Explicit local approval required");

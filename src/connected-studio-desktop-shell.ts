@@ -1,18 +1,12 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { accessSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
-import { createServer } from "node:net";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { ConnectedStudioReviewHost } from "./connected-studio-review-host.js";
 
 const HOST_KEY = "__PROJECTMIND_CONNECTED_STUDIO_HOST__";
 const BINDING = "__projectmindStudioHost";
-const CHROME_CANDIDATES = [
-  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-  "/Applications/Chromium.app/Contents/MacOS/Chromium",
-  "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-];
 
 type CdpMessage = {
   id?: number;
@@ -22,34 +16,48 @@ type CdpMessage = {
   error?: { message?: string };
 };
 
-async function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = createServer();
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      const port = typeof address === "object" && address ? address.port : 0;
-      server.close((error) => (error ? reject(error) : resolve(port)));
-    });
-    server.on("error", reject);
-  });
+function defaultChromeCandidates(): string[] {
+  if (process.platform === "darwin") {
+    return [
+      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+      "/Applications/Chromium.app/Contents/MacOS/Chromium",
+      "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    ];
+  }
+  if (process.platform === "win32") {
+    const local = process.env.LOCALAPPDATA ?? "";
+    const programFiles = process.env.PROGRAMFILES ?? "C:\\Program Files";
+    const programFilesX86 = process.env["PROGRAMFILES(X86)"] ?? "C:\\Program Files (x86)";
+    return [
+      path.join(programFiles, "Google", "Chrome", "Application", "chrome.exe"),
+      path.join(programFilesX86, "Google", "Chrome", "Application", "chrome.exe"),
+      path.join(local, "Google", "Chrome", "Application", "chrome.exe"),
+      path.join(programFiles, "Microsoft", "Edge", "Application", "msedge.exe"),
+      path.join(programFilesX86, "Microsoft", "Edge", "Application", "msedge.exe"),
+    ];
+  }
+  return [
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    "/usr/bin/microsoft-edge",
+    "/snap/bin/chromium",
+  ];
 }
 
-async function waitForJson(url: string, signal: AbortSignal): Promise<unknown> {
+async function waitFor<T>(signal: AbortSignal, read: () => Promise<T | null>): Promise<T> {
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
     signal.throwIfAborted();
-    try {
-      const response = await fetch(url);
-      if (response.ok) return await response.json();
-    } catch {
-      // Chrome is still starting.
-    }
+    const value = await read();
+    if (value !== null) return value;
     await new Promise((resolve) => setTimeout(resolve, 150));
   }
   throw new Error("Desktop Studio browser did not start");
 }
 
-export function resolveChromeBinary(candidates: string[] = CHROME_CANDIDATES): string {
+export function resolveChromeBinary(candidates: string[] = defaultChromeCandidates()): string {
   for (const candidate of candidates) {
     try {
       accessSync(candidate);
@@ -65,8 +73,29 @@ export function studioOriginFromMcpUrl(mcpUrl: URL): string {
   return mcpUrl.origin;
 }
 
+export function studioAllowedOrigins(mcpUrl: URL, studioUrl: string): string[] {
+  return [...new Set([new URL(studioUrl).origin, mcpUrl.origin])];
+}
+
+export function isLoopbackDebuggerUrl(debuggerUrl: string, port: number): boolean {
+  try {
+    const parsed = new URL(debuggerUrl);
+    return (
+      parsed.protocol === "ws:" &&
+      (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost") &&
+      Number(parsed.port) === port
+    );
+  } catch {
+    return false;
+  }
+}
+
+function hostnameKey(hostname: string): string {
+  return hostname.trim().toLowerCase().replace(/\.$/, "").replace(/^\[|\]$/g, "");
+}
+
 function usesPathProductRouting(hostname: string): boolean {
-  const host = hostname.trim().toLowerCase().replace(/\.$/, "");
+  const host = hostnameKey(hostname);
   return (
     host === "localhost" ||
     host === "127.0.0.1" ||
@@ -83,23 +112,27 @@ export function studioGameUrl(
   slug: string,
   domain: string | null = "game",
 ): string {
-  const path = `/projects/${encodeURIComponent(slug)}/game`;
-  const host = mcpUrl.hostname.toLowerCase();
+  const pathName = `/projects/${encodeURIComponent(slug)}/game`;
+  const host = hostnameKey(mcpUrl.hostname);
   const games = domain !== "software" && domain !== "video";
   if (usesPathProductRouting(host)) {
-    return `${mcpUrl.origin}${games ? "/games" : ""}${path}`;
+    return `${mcpUrl.origin}${games ? "/games" : ""}${pathName}`;
   }
   if (games && (host === "projectm.dev" || host === "www.projectm.dev")) {
-    return `https://games.projectm.dev${path}`;
+    return `https://games.projectm.dev${pathName}`;
   }
   if (!games && host.startsWith("games.")) {
-    return `${mcpUrl.protocol}//${host.slice("games.".length)}${path}`;
+    return `${mcpUrl.protocol}//${host.slice("games.".length)}${pathName}`;
   }
-  return `${mcpUrl.origin}${path}`;
+  return `${mcpUrl.origin}${pathName}`;
 }
 
-export function buildConnectedStudioInjectScript(host: ConnectedStudioReviewHost): string {
+export function buildConnectedStudioInjectScript(
+  host: ConnectedStudioReviewHost,
+  allowedOrigins: string[],
+): string {
   return `(() => {
+    if (!${JSON.stringify(allowedOrigins)}.includes(location.origin)) return;
     const pending = new Map();
     window.__pmStudioResolve = (id, ok, value) => {
       const waiter = pending.get(id);
@@ -146,7 +179,12 @@ class CdpClient {
     private readonly onEvent: (message: CdpMessage) => void,
   ) {
     socket.addEventListener("message", (event) => {
-      const message = JSON.parse(String(event.data)) as CdpMessage;
+      let message: CdpMessage;
+      try {
+        message = JSON.parse(String(event.data)) as CdpMessage;
+      } catch {
+        return;
+      }
       if (message.id && this.pending.has(message.id)) {
         const waiter = this.pending.get(message.id)!;
         this.pending.delete(message.id);
@@ -187,20 +225,28 @@ async function dispatchHostCall(
   throw new Error("Unavailable capability");
 }
 
+async function pageOrigin(client: CdpClient): Promise<string> {
+  const location = await client.send("Runtime.evaluate", {
+    expression: "location.origin",
+    returnByValue: true,
+  });
+  return String((location.result as { result?: { value?: unknown } } | undefined)?.result?.value ?? "");
+}
+
 /** Launch an isolated Chrome profile and inject the frozen review host into Studio. */
 export async function openConnectedStudioDesktopShell(input: {
   studioUrl: string;
+  allowedOrigins: string[];
   host: ConnectedStudioReviewHost;
   signal: AbortSignal;
 }): Promise<{ close: () => Promise<void> }> {
   const chrome = resolveChromeBinary();
-  const port = await freePort();
   const profile = await mkdtemp(path.join(tmpdir(), "pm-studio-chrome-"));
   const child: ChildProcess = spawn(
     chrome,
     [
       `--user-data-dir=${profile}`,
-      `--remote-debugging-port=${port}`,
+      "--remote-debugging-port=0",
       "--remote-debugging-address=127.0.0.1",
       "--remote-allow-origins=*",
       "--no-first-run",
@@ -216,12 +262,45 @@ export async function openConnectedStudioDesktopShell(input: {
   };
   input.signal.addEventListener("abort", () => void close(), { once: true });
   try {
-    const pages = (await waitForJson(`http://127.0.0.1:${port}/json/list`, input.signal)) as Array<{
-      type?: string;
-      webSocketDebuggerUrl?: string;
-    }>;
-    const page = pages.find((target) => target.type === "page" && target.webSocketDebuggerUrl);
-    if (!page?.webSocketDebuggerUrl) throw new Error("Desktop Studio browser did not start");
+    const port = await waitFor(input.signal, async () => {
+      try {
+        const value = Number((await readFile(path.join(profile, "DevToolsActivePort"), "utf8")).split(/\r?\n/, 1)[0]);
+        return Number.isInteger(value) && value > 0 ? value : null;
+      } catch {
+        return null;
+      }
+    });
+    const page = await waitFor(input.signal, async () => {
+      try {
+        const response = await fetch(`http://127.0.0.1:${port}/json/list`);
+        if (!response.ok) return null;
+        const pages = (await response.json()) as Array<{
+          type?: string;
+          url?: string;
+          webSocketDebuggerUrl?: string;
+        }>;
+        const pagesOnLoopback = pages.filter(
+          (target) =>
+            target.type === "page" &&
+            !!target.webSocketDebuggerUrl &&
+            isLoopbackDebuggerUrl(target.webSocketDebuggerUrl, port),
+        );
+        return (
+          pagesOnLoopback.find((target) => {
+            try {
+              return input.allowedOrigins.includes(new URL(target.url ?? "").origin);
+            } catch {
+              return false;
+            }
+          }) ??
+          pagesOnLoopback[0] ??
+          null
+        );
+      } catch {
+        return null;
+      }
+    });
+    if (!page.webSocketDebuggerUrl) throw new Error("Desktop Studio browser did not start");
     const socket = new WebSocket(page.webSocketDebuggerUrl);
     await new Promise<void>((resolve, reject) => {
       socket.addEventListener("open", () => resolve(), { once: true });
@@ -229,20 +308,35 @@ export async function openConnectedStudioDesktopShell(input: {
         once: true,
       });
     });
-    const client = new CdpClient(socket, (message) => {
+    const inject = buildConnectedStudioInjectScript(input.host, input.allowedOrigins);
+    let client: CdpClient;
+    const install = async () => {
+      if (!input.allowedOrigins.includes(await pageOrigin(client))) return;
+      await client.send("Runtime.addBinding", { name: BINDING });
+      await client.send("Runtime.evaluate", { expression: inject });
+    };
+    client = new CdpClient(socket, (message) => {
+      if (message.method === "Page.frameNavigated") {
+        const frame = message.params?.frame as { parentId?: string } | undefined;
+        if (!frame?.parentId) void install().catch(() => {});
+        return;
+      }
       if (message.method !== "Runtime.bindingCalled") return;
       const payload = message.params?.payload;
       if (typeof payload !== "string") return;
       void (async () => {
         let id = "";
         try {
+          if (!input.allowedOrigins.includes(await pageOrigin(client))) return;
           const request = JSON.parse(payload) as { id: string; method: string; args: unknown };
           id = request.id;
           const result = await dispatchHostCall(input.host, request);
+          if (!input.allowedOrigins.includes(await pageOrigin(client))) return;
           await client.send("Runtime.evaluate", {
             expression: `window.__pmStudioResolve(${JSON.stringify(id)}, true, ${JSON.stringify(result ?? null)})`,
           });
         } catch (error) {
+          if (!id) return;
           await client.send("Runtime.evaluate", {
             expression: `window.__pmStudioResolve(${JSON.stringify(id)}, false, ${JSON.stringify(
               error instanceof Error ? error.message : "Desktop host request failed",
@@ -254,27 +348,9 @@ export async function openConnectedStudioDesktopShell(input: {
     await client.send("Runtime.enable");
     await client.send("Page.enable");
     await client.send("Runtime.addBinding", { name: BINDING });
-    const inject = buildConnectedStudioInjectScript(input.host);
     await client.send("Page.addScriptToEvaluateOnNewDocument", { source: inject });
     await client.send("Page.reload", { ignoreCache: true });
-    // Product hops (apex ↔ games subdomain, or /games path) replace the document.
-    // Reinstall the frozen host on the settled Studio page.
-    const settleUntil = Date.now() + 4_000;
-    let lastHref = "";
-    while (Date.now() < settleUntil) {
-      input.signal.throwIfAborted();
-      const location = await client.send("Runtime.evaluate", {
-        expression: "location.href",
-        returnByValue: true,
-      });
-      const href = String(location.result?.result?.value ?? "");
-      if (href && href !== lastHref) {
-        lastHref = href;
-        await client.send("Runtime.addBinding", { name: BINDING });
-        await client.send("Runtime.evaluate", { expression: inject });
-      }
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    }
+    await install().catch(() => {});
     return {
       close: async () => {
         socket.close();

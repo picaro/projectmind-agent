@@ -12,6 +12,7 @@ import {
 } from "./godot-studio-connection.js";
 import {
   openConnectedStudioDesktopShell,
+  studioAllowedOrigins,
   studioGameUrl,
 } from "./connected-studio-desktop-shell.js";
 import { createLocalGitAdapters } from "./local-git-adapters.js";
@@ -23,7 +24,13 @@ import { callToolJson, connectMcpClient } from "./mcp-client.js";
 export function studioMcpEndpointAllowed(mcpUrl: URL): boolean {
   if (mcpUrl.username || mcpUrl.password || mcpUrl.hash) return false;
   if (mcpUrl.protocol === "https:") return true;
-  return mcpUrl.protocol === "http:" && (mcpUrl.hostname === "localhost" || mcpUrl.hostname === "127.0.0.1");
+  return (
+    mcpUrl.protocol === "http:" &&
+    (mcpUrl.hostname === "localhost" ||
+      mcpUrl.hostname === "127.0.0.1" ||
+      mcpUrl.hostname === "::1" ||
+      mcpUrl.hostname === "[::1]")
+  );
 }
 
 const HEARTBEAT_MS = 10_000;
@@ -197,10 +204,12 @@ export async function runConnectedStudio(input: {
       await heartbeat(false, AbortSignal.timeout(REQUEST_MS));
     };
     await heartbeat(true, requestSignal());
+    const studioUrl = studioGameUrl(input.mcpUrl, project.slug, projectDomain);
     const openDesktopShell = async () => {
       await desktopShell?.close().catch(() => {});
       desktopShell = await openConnectedStudioDesktopShell({
-        studioUrl: studioGameUrl(input.mcpUrl, project.slug, projectDomain),
+        studioUrl,
+        allowedOrigins: studioAllowedOrigins(input.mcpUrl, studioUrl),
         host,
         signal: abort.signal,
       });
@@ -254,7 +263,8 @@ export async function runConnectedStudio(input: {
         } else if (command === "recover" || command.startsWith("recover ")) {
           const operationId = raw.slice(raw.toLowerCase().indexOf("recover") + "recover".length).trim();
           if (!operationId) throw new Error("Operation is not pending recovery");
-          await git.recover(operationId);
+          if (!host.git.recover) throw new Error("Unavailable capability");
+          await host.git.recover(operationId);
           console.log("Recovered pending operation " + operationId);
         } else if (command === "open") {
           await openDesktopShell();

@@ -45,8 +45,13 @@ async function sourceFingerprint(root: string): Promise<string> {
   const status = await runGit(root, ["status", "--porcelain=v1", "-z", "-uall"]);
   const hash = createHash("sha256");
   hash.update(head.stdout);
-  for (const entry of status.stdout.split("\0")) {
+  const parts = status.stdout.split("\0");
+  for (let i = 0; i < parts.length; i += 1) {
+    const entry = parts[i];
+    if (!entry) continue;
+    const code = entry.slice(0, 2);
     const relative = entry.slice(3);
+    if (code[0] === "R" || code[0] === "C" || code[1] === "R" || code[1] === "C") i += 1;
     if (skipSourcePath(relative)) continue;
     hash.update(entry.slice(0, 3));
     hash.update(relative);

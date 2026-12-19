@@ -1,4 +1,4 @@
-# ProjectMind desktop agent (v0.5.6) - Advanced Documentation
+# ProjectMind desktop agent (v0.5.7) - Advanced Documentation
 
 Long-running **macOS / Windows / Ubuntu** CLI that:
 
