@@ -24,6 +24,12 @@ import { parseAllowlist } from "./safety.js";
 import { runHealthCheck } from "./health-check.js";
 import { resolveManagedRoot } from "./managed-workspace.js";
 import {
+  formatManagedCheckoutPruneLog,
+  MANAGED_CHECKOUT_PRUNE_INTERVAL_MS,
+  pruneStaleManagedCheckouts,
+  type ClassifyManagedCheckouts,
+} from "./managed-checkout-prune.js";
+import {
   parseTaskWorktreeMaxAgeMs,
   pruneStaleTaskWorktrees,
 } from "./task-worktree.js";
@@ -103,6 +109,38 @@ function cachedBlenderDiscovery(): BlenderDiscoveryResult {
     blenderCheck = { at: Date.now(), result };
   }
   return blenderCheck.result;
+}
+
+function classifyManagedCheckoutsFor(
+  client: Client,
+  agentKey: string,
+): ClassifyManagedCheckouts {
+  return async (paths) => {
+    const response = await callToolJson<{
+      decisions?: Array<{ path: string; action: "keep" | "delete"; reason: string }>;
+    }>(client, "classifyManagedCheckouts", { agentKey, paths });
+    return response.decisions ?? [];
+  };
+}
+
+function logManagedCheckoutPrune(
+  result: Awaited<ReturnType<typeof pruneStaleManagedCheckouts>>,
+  emptyMessage: string | null,
+): void {
+  if (result.unavailable) {
+    console.log(
+      "Checkout prune skipped: this ProjectMind server does not classify managed checkouts yet.",
+    );
+    return;
+  }
+  const log = formatManagedCheckoutPruneLog(result);
+  if (log) console.log(log);
+  else if (emptyMessage) console.log(emptyMessage);
+  for (const detail of result.details.filter(
+    (line) => line.startsWith("failed") || line.startsWith("refused"),
+  )) {
+    console.error(detail);
+  }
 }
 
 const cwd = process.cwd();
@@ -441,6 +479,26 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (command === "prune-checkouts") {
+    const pruneInfo = collectMachineInfo();
+    console.log(`Pruning managed checkouts under ${resolveManagedRoot()} as ${pruneInfo.agentKey}…`);
+    const pruneClient = await connectMcpClient(mcpUrl, apiKey);
+    try {
+      const result = await pruneStaleManagedCheckouts({
+        managedRoot: resolveManagedRoot(),
+        classify: classifyManagedCheckoutsFor(pruneClient, pruneInfo.agentKey),
+      });
+      logManagedCheckoutPrune(result, "No managed checkouts to prune.");
+      if (result.failed > 0) process.exitCode = 1;
+    } catch (err) {
+      console.error("Checkout prune failed:", err instanceof Error ? err.message : err);
+      process.exitCode = 1;
+    } finally {
+      await pruneClient.close().catch(() => {});
+    }
+    return;
+  }
+
   if (command === "exec-job") {
     const parsed = parseExecJobArgs(args);
     if ("error" in parsed) {
@@ -715,6 +773,23 @@ async function main(): Promise<void> {
       });
   }, heartbeatMs);
 
+  let lastCheckoutPruneAt = 0;
+  const pruneCheckouts = async (force: boolean) => {
+    if (runState.busy || continuousTests.isRunning() || engineBuilds.isRunning()) return;
+    const now = Date.now();
+    if (!force && now - lastCheckoutPruneAt < MANAGED_CHECKOUT_PRUNE_INTERVAL_MS) return;
+    lastCheckoutPruneAt = now;
+    try {
+      const result = await pruneStaleManagedCheckouts({
+        managedRoot: resolveManagedRoot(),
+        classify: classifyManagedCheckoutsFor(client, info.agentKey),
+      });
+      logManagedCheckoutPrune(result, null);
+    } catch (err) {
+      console.warn("Checkout prune skipped:", err instanceof Error ? err.message : err);
+    }
+  };
+
   // Initial heartbeat before the first poll.
   try {
     const beat = await reportHeartbeat(client, agentVersion, agentBuildDate);
@@ -723,6 +798,7 @@ async function main(): Promise<void> {
   } catch (err) {
     console.error("Initial heartbeat failed:", err instanceof Error ? err.message : err);
   }
+  await pruneCheckouts(true);
 
   let pollCount = 0;
   /** Claim attempts in a row that came back empty (or were skipped); drives the backoff. */
@@ -755,6 +831,7 @@ async function main(): Promise<void> {
         if (pollCount === 1 || pollCount % 12 === 0) {
           console.log(`Polling for jobs… (#${pollCount})`);
         }
+        await pruneCheckouts(false);
 
         // With every runner in cooldown/disabled the host still claims: the
         // server then hands out only CI workflow jobs (scripts, no model), so

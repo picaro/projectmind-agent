@@ -90,6 +90,10 @@ describe("parseCliCommand", () => {
       command: "node",
       args: ["pair", "--force"],
     });
+    expect(parseCliCommand(["prune-checkouts"])).toEqual({
+      command: "prune-checkouts",
+      args: [],
+    });
   });
 
   it("returns null for an unknown command and preserves the original args", () => {
