@@ -75,13 +75,13 @@ export function bindConnectedStudioReviewHost(input: {
       throw new Error("Desktop review session is no longer valid");
   }
 
-  return {
+  return Object.freeze({
     projectSlug: captured.projectSlug,
     deviceId: captured.deviceId,
     sessionId: captured.sessionId,
-    engine: "GODOT",
-    engineVersion: "4.4.1",
-    capabilities: GODOT_STUDIO_CAPABILITIES,
+    engine: "GODOT" as const,
+    engineVersion: "4.4.1" as const,
+    capabilities: Object.freeze([...GODOT_STUDIO_CAPABILITIES]),
     async invoke(request) {
       await assertLive();
       if (!(GODOT_STUDIO_CAPABILITIES as readonly string[]).includes(request.command))
@@ -100,7 +100,7 @@ export function bindConnectedStudioReviewHost(input: {
       if (!reply || reply.error) throw new Error(reply?.error || "Editor request failed");
       return reply.result;
     },
-    git: {
+    git: Object.freeze({
       inspect: async () => {
         await assertLive();
         return input.git.inspect();
@@ -115,6 +115,6 @@ export function bindConnectedStudioReviewHost(input: {
         if (!(await input.approve("edits.apply"))) throw new Error("Native approval required");
         await input.git.deliver(action);
       },
-    },
-  };
+    }),
+  });
 }

@@ -33,6 +33,8 @@ describe("Connected Studio review host", () => {
       host.invoke({ command: "scene.list", params: { limit: 10 } }),
     ).rejects.toThrow("no longer valid");
     expect(request).toHaveBeenCalledOnce();
+    expect(Object.isFrozen(host)).toBe(true);
+    expect(Object.isFrozen(host.git)).toBe(true);
   });
 
   it("does not invoke the editor when native approval is declined", async () => {
