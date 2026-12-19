@@ -94,4 +94,35 @@ describe("Connected Studio review host", () => {
     expect(approve).not.toHaveBeenCalled();
     expect(request).toHaveBeenCalledOnce();
   });
+
+  it("delegates Git revert and delivery to the local adapter consent gate", async () => {
+    const revert = vi.fn(async () => {});
+    const deliver = vi.fn(async () => {});
+    const approve = vi.fn(async () => false);
+    const host = bindConnectedStudioReviewHost({
+      projectSlug: "game",
+      deviceId: "device",
+      sessionId: "session",
+      channel: { request: vi.fn() },
+      authorize: async () => {},
+      approve,
+      signal: new AbortController().signal,
+      git: {
+        inspect: async () => ({}),
+        revert,
+        deliver,
+      },
+      live: () => ({
+        projectSlug: "game",
+        deviceId: "device",
+        sessionId: "session",
+        revoked: false,
+      }),
+    });
+    await host.git.revert("op-1");
+    await host.git.deliver("commit");
+    expect(revert).toHaveBeenCalledWith("op-1");
+    expect(deliver).toHaveBeenCalledWith("commit");
+    expect(approve).not.toHaveBeenCalled();
+  });
 });
