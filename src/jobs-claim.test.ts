@@ -45,6 +45,12 @@ describe("claim and release", () => {
     });
   });
 
+  it("keeps the claim-time leaseGeneration on the hydrated job", async () => {
+    callToolJson.mockResolvedValue({ job: { ...job, leaseGeneration: 4 } });
+    const bundle = await claimSpecificJob({} as never, "agent-1", job.id);
+    expect(bundle?.job.leaseGeneration).toBe(4);
+  });
+
   it("hydrates missing optional claim fields to null", async () => {
     callToolJson.mockResolvedValue({ job });
     const bundle = await claimSpecificJob({} as never, "agent-1", job.id);
@@ -79,6 +85,18 @@ describe("claim and release", () => {
     expect(callToolJson).toHaveBeenCalledWith(expect.anything(), "releaseAgentJob", {
       jobId: job.id,
       agentKey: "agent-1",
+    });
+  });
+
+  it("echoes claim-time leaseGeneration when putting a job back", async () => {
+    callToolJson.mockImplementation(async (_client: unknown, name: string) =>
+      name === "claimNextAgentJob" ? { job: { ...job, leaseGeneration: 8 } } : {},
+    );
+    await expect(claimNextRunnableJob({} as never, "agent-1", false)).resolves.toBeNull();
+    expect(callToolJson).toHaveBeenCalledWith(expect.anything(), "releaseAgentJob", {
+      jobId: job.id,
+      agentKey: "agent-1",
+      leaseGeneration: 8,
     });
   });
 

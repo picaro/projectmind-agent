@@ -15,6 +15,7 @@ import {
 } from "./improvement-job.js";
 import { recordLlmUsage } from "./llm-stats.js";
 import { callToolJson } from "./mcp-client.js";
+import { callJobToolJson, claimLeaseGeneration } from "./job-fence.js";
 import {
   awaitBeforeInvoke,
   formatPacingLog,
@@ -94,6 +95,9 @@ export type ClaimedJob = {
   hard_rule?: boolean;
   /** `projectm_workflow` = a .projectm CI script, run by projectm-workflow.ts, not an AI runner. */
   job_kind?: string | null;
+  /** Claim-time acquisition generation. Echo this on every protected callback. */
+  leaseGeneration?: number | null;
+  lease_generation?: number | null;
 };
 
 export type ClaimedJobPayload = {
@@ -245,8 +249,12 @@ function hydrateClaimedJob(payload: ClaimedJobPayload): ClaimedJobBundle | null 
     syncGlobalCooldowns(payload.cooldowns);
   }
   if (!payload.job) return null;
+  const leaseGeneration = claimLeaseGeneration(payload.job);
   return {
-    job: payload.job,
+    job:
+      typeof leaseGeneration === "number"
+        ? { ...payload.job, leaseGeneration }
+        : payload.job,
     taskWorkspace: payload.taskWorkspace ?? null,
     repository: payload.repository ?? null,
     managedWorkspace: payload.managedWorkspace ?? null,
@@ -300,7 +308,7 @@ export async function claimNextRunnableJob(
   console.log(
     `[job ${claimed.job.id.slice(0, 8)}] No runner available for a non-CI job — releasing it back to the queue`,
   );
-  await releaseJobToQueue(client, claimed.job.id, agentKey);
+  await releaseJobToQueue(client, claimed.job.id, agentKey, claimed.job.leaseGeneration);
   return null;
 }
 
@@ -335,21 +343,28 @@ export async function releaseJobToQueue(
   client: Client,
   jobId: string,
   agentKey: string,
+  leaseGeneration?: number | null,
 ): Promise<void> {
+  const generation = typeof leaseGeneration === "number" ? leaseGeneration : undefined;
   try {
-    await callToolJson(client, "releaseAgentJob", { jobId, agentKey });
+    await callJobToolJson(client, "releaseAgentJob", { jobId, agentKey }, generation);
   } catch (err) {
     // If the release tool doesn't exist (older server), fail the job instead.
     console.error(
       `[job ${jobId.slice(0, 8)}] Release failed (falling back to fail): ${err instanceof Error ? err.message : err}`,
     );
-    await callToolJson(client, "completeAgentJob", {
-      jobId,
-      agentKey,
-      status: "failed",
-      error: "No runner available — all models in cooldown",
-      updateTask: false,
-    });
+    await callJobToolJson(
+      client,
+      "completeAgentJob",
+      {
+        jobId,
+        agentKey,
+        status: "failed",
+        error: "No runner available — all models in cooldown",
+        updateTask: false,
+      },
+      generation,
+    );
   }
 }
 
@@ -373,7 +388,7 @@ async function appendLog(
   extras?: { markRunning?: boolean; externalRunId?: string; realLlm?: string | null },
 ): Promise<void> {
   try {
-    await callToolJson(client, "appendAgentJobEvent", {
+    await callJobToolJson(client, "appendAgentJobEvent", {
       jobId,
       message: message.slice(0, 7500),
       kind,
@@ -408,7 +423,7 @@ async function appendRunStats(
   result: RunnerResult,
   elapsedMs: number,
 ): Promise<void> {
-  await callToolJson(client, "appendAgentJobEvent", {
+  await callJobToolJson(client, "appendAgentJobEvent", {
     jobId,
     agentKey,
     message: "Run statistics",
@@ -451,7 +466,7 @@ export async function executeClaimedJob(
   extras?: ExecuteClaimedJobExtras,
 ): Promise<void> {
   const startedAt = Date.now();
-  setActiveJob(job.id, agentKey);
+  setActiveJob(job.id, agentKey, claimLeaseGeneration(job));
   logLocal(
     job.id,
     `Starting execute: runner=${job.runner || "auto"} model=${job.model || "default"} phase=${job.phase ?? "implement"} task=${job.task_id} cwd=${job.local_directory}`,
@@ -526,7 +541,7 @@ export async function executeClaimedJob(
         return;
       }
       renewCount += 1;
-      await callToolJson(client, "renewAgentJobLease", {
+      await callJobToolJson(client, "renewAgentJobLease", {
         jobId: job.id,
         agentKey,
       });
@@ -565,7 +580,7 @@ export async function executeClaimedJob(
         abort.abort();
         stopLeaseKeepalive();
         try {
-          await callToolJson(client, "completeAgentJob", {
+          await callJobToolJson(client, "completeAgentJob", {
             jobId: job.id,
             agentKey,
             status: "failed",
@@ -617,7 +632,7 @@ export async function executeClaimedJob(
     const refreshGitCredentials = async (): Promise<void> => {
       if (!gitCredentials) return;
       try {
-        const refreshed = await callToolJson<{
+        const refreshed = await callJobToolJson<{
           gitCredentials?: { username: string; token: string; expiresAt: string };
         }>(client, "refreshJobGitToken", { jobId: job.id, agentKey });
         if (refreshed.gitCredentials?.token) {
@@ -663,7 +678,7 @@ export async function executeClaimedJob(
         `Cannot provision without baseLocalPath/branchName from the control plane.`;
       logLocal(job.id, `Workspace preparation failed: ${reason}`, "error");
       await appendLog(client, job.id, agentKey, `Workspace preparation failed: ${reason}`, "error");
-      await callToolJson(client, "completeAgentJob", {
+      await callJobToolJson(client, "completeAgentJob", {
         jobId: job.id,
         agentKey,
         status: "failed",
@@ -687,7 +702,7 @@ export async function executeClaimedJob(
           `Workspace preparation failed: ${reason}`,
           "error",
         );
-        await callToolJson(client, "completeAgentJob", {
+        await callJobToolJson(client, "completeAgentJob", {
           jobId: job.id,
           agentKey,
           status: "failed",
@@ -740,7 +755,7 @@ export async function executeClaimedJob(
       // Report only for agent-allocated bindings — that row is what the control
       // plane tracks, and the agent is the only party with disk truth.
       if (managedWorkspace?.localPath) {
-        await callToolJson(client, "reportManagedWorkspaceReady", {
+        await callJobToolJson(client, "reportManagedWorkspaceReady", {
           jobId: job.id,
           agentKey,
           localPath: prepared.ok ? prepared.path : managedWorkspace.localPath,
@@ -827,7 +842,7 @@ export async function executeClaimedJob(
           `Task worktree failed: ${ensured.reason}`,
           "error",
         );
-        await callToolJson(client, "completeAgentJob", {
+        await callJobToolJson(client, "completeAgentJob", {
           jobId: job.id,
           agentKey,
           status: "failed",
@@ -850,7 +865,7 @@ export async function executeClaimedJob(
     if (!safety.ok) {
       logLocal(job.id, `Workspace rejected: ${safety.reason}`, "error");
       await appendLog(client, job.id, agentKey, `Workspace rejected: ${safety.reason}`, "error");
-      await callToolJson(client, "completeAgentJob", {
+      await callJobToolJson(client, "completeAgentJob", {
         jobId: job.id,
         agentKey,
         status: "failed",
@@ -865,7 +880,7 @@ export async function executeClaimedJob(
     if (!projectMatch.ok) {
       logLocal(job.id, `Project mismatch: ${projectMatch.reason}`, "error");
       await appendLog(client, job.id, agentKey, projectMatch.reason, "error");
-      await callToolJson(client, "completeAgentJob", {
+      await callJobToolJson(client, "completeAgentJob", {
         jobId: job.id,
         agentKey,
         status: "failed",
@@ -918,7 +933,7 @@ export async function executeClaimedJob(
       ) {
         const reason = "Improvement contract forbids merge/deploy automation";
         await appendLog(client, job.id, agentKey, reason, "error");
-        await callToolJson(client, "completeAgentJob", {
+        await callJobToolJson(client, "completeAgentJob", {
           jobId: job.id,
           agentKey,
           status: "failed",
@@ -1243,7 +1258,7 @@ export async function executeClaimedJob(
     }
     if (finalStatus === "cancelled") {
       logLocal(job.id, "Completing as cancelled");
-      await callToolJson(client, "completeAgentJob", {
+      await callJobToolJson(client, "completeAgentJob", {
         jobId: job.id,
         agentKey,
         status: "cancelled",
@@ -1279,7 +1294,7 @@ export async function executeClaimedJob(
       const interaction = extractInteractionFromText(result.summary || "");
       if (!interaction) {
         logLocal(job.id, "Plan phase produced no parseable plan/questions", "error");
-        await callToolJson(client, "completeAgentJob", {
+        await callJobToolJson(client, "completeAgentJob", {
           jobId: job.id,
           agentKey,
           status: "failed",
@@ -1294,7 +1309,7 @@ export async function executeClaimedJob(
       }
 
       logLocal(job.id, `Awaiting user input (${interaction.type}) — not marking task done`);
-      await callToolJson(client, "awaitAgentJobUserInput", {
+      await callJobToolJson(client, "awaitAgentJobUserInput", {
         jobId: job.id,
         agentKey,
         interaction,
@@ -1386,6 +1401,9 @@ export async function executeClaimedJob(
             client,
             cwd: safety.cwd,
             taskId: job.task_id,
+            jobId: job.id,
+            agentKey,
+            leaseGeneration: claimLeaseGeneration(job),
             projectSlug: process.env.IMEMORY_PROJECT_SLUG?.trim() || null,
             changedFiles,
             onLog: (message, kind = "info") => {
@@ -1421,7 +1439,7 @@ export async function executeClaimedJob(
             changedFiles = await listChangedFilesFromHead(safety.cwd).catch(() => [] as string[]);
           }
           if (changedFiles.length > 0 || (finalCommit && finalCommit !== startingGit.commit)) {
-            const saved = await callToolJson<{
+            const saved = await callJobToolJson<{
               saved?: boolean;
               reason?: string;
               contextFile?: { name?: string };
@@ -1432,6 +1450,7 @@ export async function executeClaimedJob(
               branch: endGit.branch ?? startingGit.branch,
               changedFiles,
               jobId: job.id,
+              agentKey,
               projectSlug: process.env.IMEMORY_PROJECT_SLUG?.trim() || undefined,
             });
             const detail = saved.saved
@@ -1459,7 +1478,7 @@ export async function executeClaimedJob(
     await gotoPhase("cleaning_up");
 
     logLocal(job.id, `Completing job as ${result.status}`);
-    await callToolJson(client, "completeAgentJob", {
+    await callJobToolJson(client, "completeAgentJob", {
       jobId: job.id,
       agentKey,
       status: result.status,
@@ -1520,7 +1539,7 @@ export async function executeClaimedJob(
       // best-effort log
     }
     try {
-      await callToolJson(client, "completeAgentJob", {
+      await callJobToolJson(client, "completeAgentJob", {
         jobId: job.id,
         agentKey,
         status: "failed",

@@ -232,6 +232,22 @@ describe("executeClaimedJob", () => {
     expect(creds.at(-1)).toBeNull();
   });
 
+  it("echoes claim-time leaseGeneration on renew and complete", async () => {
+    await executeClaimedJob({} as never, job({ leaseGeneration: 5 }), "agent-1");
+    expect(toolCalls("renewAgentJobLease")[0]).toMatchObject({
+      jobId: "job-12345678",
+      agentKey: "agent-1",
+      leaseGeneration: 5,
+    });
+    expect(toolCalls("completeAgentJob")[0]).toMatchObject({
+      status: "succeeded",
+      leaseGeneration: 5,
+    });
+    expect(toolCalls("appendAgentJobEvent").some((call) => call.leaseGeneration === 5)).toBe(
+      true,
+    );
+  });
+
   it("fails the job when workspace preparation fails and still clears credentials", async () => {
     prepareWorkspace.mockResolvedValue({ ok: false, reason: "clone failed" });
     await executeClaimedJob(

@@ -6,6 +6,10 @@ vi.mock("./mcp-client.js", () => ({
   callToolJson: (...args: unknown[]) => callToolJson(...args),
 }));
 
+vi.mock("./lease-keepalive.js", () => ({
+  getActiveJob: () => null,
+}));
+
 import { errorCodeForPhase, reportPhase } from "./execution-phase.js";
 
 describe("reportPhase", () => {

@@ -25,7 +25,7 @@ import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { callToolJson } from "./mcp-client.js";
+import { callJobToolJson } from "./job-fence.js";
 import { runGit } from "./git-publish.js";
 
 export type VisualCaptureLog = (message: string, kind?: "info" | "error" | "log") => void;
@@ -34,6 +34,9 @@ export type VisualCaptureOptions = {
   client: Client;
   cwd: string;
   taskId: string;
+  jobId?: string | null;
+  agentKey?: string | null;
+  leaseGeneration?: number;
   projectSlug?: string | null;
   /** Override the auto/env enable decision. */
   enabled?: boolean;
@@ -366,21 +369,28 @@ export async function captureAndSaveVisualState(
   const save =
     options.saveSnapshot ??
     (async (args: SaveSnapshotArgs) =>
-      callToolJson(options.client, "saveVisualSnapshot", {
-        contentBase64: args.contentBase64,
-        status: args.status,
-        route: args.route,
-        title: args.title ?? undefined,
-        taskId: args.taskId,
-        commit: args.commit ?? undefined,
-        branch: args.branch ?? undefined,
-        environment: args.environment,
-        viewport: args.viewport,
-        error: args.error ?? undefined,
-        projectSlug: args.projectSlug ?? undefined,
-        capturedAt: args.capturedAt,
-        artifactType: "screenshot",
-      }));
+      callJobToolJson(
+        options.client,
+        "saveVisualSnapshot",
+        {
+          contentBase64: args.contentBase64,
+          status: args.status,
+          route: args.route,
+          title: args.title ?? undefined,
+          taskId: args.taskId,
+          jobId: options.jobId ?? undefined,
+          agentKey: options.agentKey ?? undefined,
+          commit: args.commit ?? undefined,
+          branch: args.branch ?? undefined,
+          environment: args.environment,
+          viewport: args.viewport,
+          error: args.error ?? undefined,
+          projectSlug: args.projectSlug ?? undefined,
+          capturedAt: args.capturedAt,
+          artifactType: "screenshot",
+        },
+        options.leaseGeneration,
+      ));
 
   let pagesCaptured = 0;
   let pagesFailed = 0;

@@ -67,13 +67,14 @@ describe("lease-keepalive helpers", () => {
     expect(isFatalLeaseRenewError("Not the lease owner")).toBe(true);
     expect(isFatalLeaseRenewError("Job already succeeded")).toBe(true);
     expect(isFatalLeaseRenewError("Job paused")).toBe(true);
+    expect(isFatalLeaseRenewError("STALE_FENCE generation_required")).toBe(true);
     expect(isFatalLeaseRenewError("network down")).toBe(false);
   });
 
   it("tracks active job for shutdown farewell", () => {
     expect(getActiveJob()).toBeNull();
-    setActiveJob("job-1", "host:Mac");
-    expect(getActiveJob()).toEqual({ jobId: "job-1", agentKey: "host:Mac" });
+    setActiveJob("job-1", "host:Mac", 4);
+    expect(getActiveJob()).toEqual({ jobId: "job-1", agentKey: "host:Mac", leaseGeneration: 4 });
     expect(formatAgentShutdownFarewellMessage({ jobId: "job-1", signal: "SIGTERM" })).toBe(
       "Agent shutting down (SIGTERM) while job job-1 is active — lease renewals will stop",
     );

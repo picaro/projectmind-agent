@@ -18,6 +18,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { LEASE_RENEW_MS, isFatalLeaseRenewError } from "./lease-keepalive.js";
+import {
+  PROTECTED_JOB_TOOLS,
+  claimLeaseGeneration,
+  withLeaseGeneration,
+} from "./job-fence.js";
 import { callToolJson } from "./mcp-client.js";
 import { redactSecrets } from "./redact.js";
 
@@ -139,12 +144,19 @@ export type ProjectmWorkflowOutcome = {
 
 export async function runProjectmWorkflowJob(
   client: Client,
-  job: { id: string },
+  job: { id: string; leaseGeneration?: number | null; lease_generation?: number | null },
   agentKey: string,
   workflow: ProjectmWorkflowClaim | null | undefined,
   deps: RunProjectmWorkflowDeps = {},
 ): Promise<ProjectmWorkflowOutcome> {
-  const call = deps.call ?? callToolJson;
+  const leaseGeneration = claimLeaseGeneration(job);
+  const inner = deps.call ?? callToolJson;
+  const call: typeof callToolJson = (cli, name, args, signal) => {
+    const payload = PROTECTED_JOB_TOOLS.has(name)
+      ? withLeaseGeneration(args, leaseGeneration)
+      : args;
+    return signal ? inner(cli, name, payload, signal) : inner(cli, name, payload);
+  };
   const log =
     deps.log ??
     ((message: string) =>

@@ -13,7 +13,9 @@ export function shouldAbortAfterRenewFailures(consecutiveFailures: number): bool
 
 /** Ownership/status errors will not recover on the next tick — abort immediately. */
 export function isFatalLeaseRenewError(error: string): boolean {
-  return /not the lease owner|job already |job paused|job cancelled/i.test(error);
+  return /not the lease owner|job already |job paused|job cancelled|STALE_FENCE|generation_required|generation_mismatch/i.test(
+    error,
+  );
 }
 
 export function formatLeaseKeepaliveStartMessage(input: {
@@ -65,12 +67,15 @@ export function formatAgentShutdownFarewellMessage(input: {
   return `Agent shutting down (${sig}) while job ${input.jobId} is active — lease renewals will stop`;
 }
 
-type ActiveJob = { jobId: string; agentKey: string };
+type ActiveJob = { jobId: string; agentKey: string; leaseGeneration?: number };
 
 let activeJob: ActiveJob | null = null;
 
-export function setActiveJob(jobId: string, agentKey: string): void {
-  activeJob = { jobId, agentKey };
+export function setActiveJob(jobId: string, agentKey: string, leaseGeneration?: number): void {
+  activeJob =
+    typeof leaseGeneration === "number"
+      ? { jobId, agentKey, leaseGeneration }
+      : { jobId, agentKey };
 }
 
 export function clearActiveJob(jobId?: string): void {

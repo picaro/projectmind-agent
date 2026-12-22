@@ -12,6 +12,12 @@ import {
 } from "./machine.js";
 import { connectMcpClient, callToolJson, isMcpAuthRejectedError } from "./mcp-client.js";
 import {
+  AGENT_PROTOCOL_SUPPORTED_VERSIONS,
+  AGENT_PROTOCOL_VERSION,
+  callJobToolJson,
+  claimLeaseGeneration,
+} from "./job-fence.js";
+import {
   claimNextRunnableJob,
   claimSpecificJob,
   executeClaimedJob,
@@ -38,6 +44,7 @@ import {
   clearActiveJob,
   formatAgentShutdownFarewellMessage,
   getActiveJob,
+  setActiveJob,
 } from "./lease-keepalive.js";
 import {
   detectInstall,
@@ -234,6 +241,8 @@ async function reportHeartbeat(
   const meta: Record<string, unknown> = {
     agentVersion,
     installKind: install.kind,
+    protocolVersion: AGENT_PROTOCOL_VERSION,
+    supportedProtocolVersions: [...AGENT_PROTOCOL_SUPPORTED_VERSIONS],
   };
   if (agentBuildDate) meta.agentBuildDate = agentBuildDate;
   if (llmUsage) meta.llmUsage = llmUsage;
@@ -722,12 +731,17 @@ async function main(): Promise<void> {
       });
       console.error(message);
       try {
-        await callToolJson(client, "appendAgentJobEvent", {
-          jobId: active.jobId,
-          agentKey: active.agentKey,
-          message,
-          kind: "error",
-        });
+        await callJobToolJson(
+          client,
+          "appendAgentJobEvent",
+          {
+            jobId: active.jobId,
+            agentKey: active.agentKey,
+            message,
+            kind: "error",
+          },
+          active.leaseGeneration,
+        );
       } catch (err) {
         console.error(
           "Failed to report shutdown farewell:",
@@ -882,7 +896,12 @@ async function main(): Promise<void> {
           console.log("─".repeat(60));
           try {
             if (isProjectmWorkflowJob(job)) {
-              await runProjectmWorkflowJob(client, job, info.agentKey, claimed.projectmWorkflow);
+              setActiveJob(job.id, info.agentKey, claimLeaseGeneration(job));
+              try {
+                await runProjectmWorkflowJob(client, job, info.agentKey, claimed.projectmWorkflow);
+              } finally {
+                clearActiveJob(job.id);
+              }
             } else {
               await executeClaimedJob(
                 client,
@@ -905,19 +924,29 @@ async function main(): Promise<void> {
             const errMsg = err instanceof Error ? err.message : String(err);
             console.error(`Job ${job.id} unhandled error:`, errMsg);
             try {
-              await callToolJson(client, "appendAgentJobEvent", {
-                jobId: job.id,
-                agentKey: info.agentKey,
-                message: `Worker unhandled error: ${errMsg}`,
-                kind: "error",
-              });
-              await callToolJson(client, "completeAgentJob", {
-                jobId: job.id,
-                agentKey: info.agentKey,
-                status: "failed",
-                error: errMsg,
-                updateTask: false,
-              });
+              await callJobToolJson(
+                client,
+                "appendAgentJobEvent",
+                {
+                  jobId: job.id,
+                  agentKey: info.agentKey,
+                  message: `Worker unhandled error: ${errMsg}`,
+                  kind: "error",
+                },
+                claimLeaseGeneration(job),
+              );
+              await callJobToolJson(
+                client,
+                "completeAgentJob",
+                {
+                  jobId: job.id,
+                  agentKey: info.agentKey,
+                  status: "failed",
+                  error: errMsg,
+                  updateTask: false,
+                },
+                claimLeaseGeneration(job),
+              );
             } catch (reportErr) {
               console.error(`Failed to report job ${job.id} error to server:`, reportErr);
             }

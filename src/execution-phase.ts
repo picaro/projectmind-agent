@@ -15,7 +15,7 @@ import {
   type ExecutionLifecyclePhase,
   type SourceRevision,
 } from "@imemory/improvement-contracts";
-import { callToolJson } from "./mcp-client.js";
+import { callJobToolJson } from "./job-fence.js";
 
 export type { ExecutionErrorCode, ExecutionLifecyclePhase, SourceRevision };
 
@@ -32,7 +32,7 @@ export async function reportPhase(
   sourceRevision?: SourceRevision | null,
 ): Promise<void> {
   try {
-    await callToolJson(client, "updateAgentJobPhase", {
+    await callJobToolJson(client, "updateAgentJobPhase", {
       jobId,
       agentKey,
       phase,

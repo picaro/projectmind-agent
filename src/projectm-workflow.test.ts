@@ -90,6 +90,22 @@ describe("projectm workflow jobs on the Mac", () => {
     });
   });
 
+  it("echoes claim-time leaseGeneration on workflow callbacks", async () => {
+    const call = fakeCall();
+    await runProjectmWorkflowJob(
+      client,
+      { id: "job-fence", leaseGeneration: 11 },
+      "host:Mac",
+      workflow("echo fenced"),
+      { call: call as never, dockerHost: () => null, log: () => {} },
+    );
+    expect(call).toHaveBeenCalledWith(
+      client,
+      "completeAgentJob",
+      expect.objectContaining({ jobId: "job-fence", leaseGeneration: 11 }),
+    );
+  });
+
   it("fails with the masked output tail", async () => {
     const call = fakeCall();
     const outcome = await runProjectmWorkflowJob(
