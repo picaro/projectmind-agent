@@ -114,7 +114,7 @@ ${MACOS_TRUST_SECTION}
 - Built for macOS (${target.arch === "arm64" ? "Apple Silicon" : target.arch === "x64" ? "Intel" : "this Mac"}).
 - Auto-updates from ProjectMind \`/downloads/agent/manifest.json\` when a newer version is published (preserves \`.env\`). Disable with \`IMEMORY_AGENT_AUTO_UPDATE=0\`.
 - \`cursor_sdk\` runner needs Node + \`@cursor/sdk\` — use the **Node.js** download zip, or a source checkout.
-- Packaged native builds use CLI/API runners (\`cursor_cli\`, \`codex_cli\`, \`antigravity_cli\`, \`claude_cli\`, \`copilot_cli\`, \`openrouter\`, \`tokenrouter\`, \`llm_api\`).
+- Packaged native builds use CLI/API runners (\`cursor_cli\`, \`codex_cli\`, \`antigravity_cli\`, \`claude_cli\`, \`copilot_cli\`, \`muse_cli\`, \`openrouter\`, \`tokenrouter\`, \`llm_api\`).
 - Put \`.env\` next to the executable or in the current working directory.
 `;
   }
@@ -147,7 +147,7 @@ ${WINDOWS_SMARTSCREEN_SECTION}
 - Built for Windows x64.
 - Auto-updates from ProjectMind \`/downloads/agent/manifest.json\` when a newer version is published (preserves \`.env\`). Disable with \`IMEMORY_AGENT_AUTO_UPDATE=0\`.
 - \`cursor_sdk\` runner needs Node + \`@cursor/sdk\` — use the **Node.js** download zip, or a source checkout.
-- Packaged native builds use CLI/API runners (\`cursor_cli\`, \`codex_cli\`, \`antigravity_cli\`, \`claude_cli\`, \`copilot_cli\`, \`openrouter\`, \`tokenrouter\`, \`llm_api\`).
+- Packaged native builds use CLI/API runners (\`cursor_cli\`, \`codex_cli\`, \`antigravity_cli\`, \`claude_cli\`, \`copilot_cli\`, \`muse_cli\`, \`openrouter\`, \`tokenrouter\`, \`llm_api\`).
 - Put \`.env\` next to \`projectmind-agent.exe\` or in the current working directory.
 `;
   }
@@ -190,7 +190,7 @@ The agent heartbeats to ProjectMind and polls for jobs. Stop with Ctrl+C.
 - Built for Ubuntu / Linux x64 (glibc). Not for musl-only distros (e.g. Alpine) without extra setup.
 - Auto-updates from ProjectMind \`/downloads/agent/manifest.json\` when a newer version is published (preserves \`.env\`). Disable with \`IMEMORY_AGENT_AUTO_UPDATE=0\`.
 - \`cursor_sdk\` runner needs Node + \`@cursor/sdk\` — use the **Node.js** download zip, or a source checkout.
-- Packaged native builds use CLI/API runners (\`cursor_cli\`, \`codex_cli\`, \`antigravity_cli\`, \`claude_cli\`, \`copilot_cli\`, \`openrouter\`, \`tokenrouter\`, \`llm_api\`).
+- Packaged native builds use CLI/API runners (\`cursor_cli\`, \`codex_cli\`, \`antigravity_cli\`, \`claude_cli\`, \`copilot_cli\`, \`muse_cli\`, \`openrouter\`, \`tokenrouter\`, \`llm_api\`).
 - Put \`.env\` next to the executable or in the current working directory.
 `;
   }

@@ -11,6 +11,7 @@ import {
   antigravityCliBin,
   claudeCliBin,
   copilotCliBin,
+  museCliBin,
   codexApiKey,
   claudeApiKey,
   copilotApiKey,
@@ -141,6 +142,7 @@ async function checkRunners(): Promise<DiagnosticIssue[]> {
         "  • Codex CLI: npm i -g @openai/codex\n" +
         "  • Claude CLI: Install from https://code.claude.com\n" +
         "  • Antigravity CLI: Install from https://antigravity.google\n" +
+        "  • Muse CLI: curl -fsSL https://dev.meta.ai/install.sh | bash\n" +
         "  • Copilot CLI: Install from https://docs.github.com/copilot",
     });
   } else {
@@ -171,6 +173,9 @@ async function checkRunners(): Promise<DiagnosticIssue[]> {
         break;
       case "copilot_cli":
         fix = `Install Copilot CLI from https://docs.github.com/copilot (looking for '${copilotCliBin()}' on PATH)`;
+        break;
+      case "muse_cli":
+        fix = `Install Muse Code: curl -fsSL https://dev.meta.ai/install.sh | bash, then set META_API_KEY (looking for '${museCliBin()}' on PATH)`;
         break;
       case "openrouter":
         fix = "Set OPENROUTER_API_KEY in .env to enable OpenRouter runner";

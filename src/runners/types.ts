@@ -44,6 +44,7 @@ export type RunnerName =
   | "antigravity_cli"
   | "claude_cli"
   | "copilot_cli"
+  | "muse_cli"
   | "openrouter"
   | "tokenrouter"
   /** Catalog-routed model through the ProjectMind gateway; needs a claim-time grant. */

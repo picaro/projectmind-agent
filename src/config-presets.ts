@@ -44,6 +44,7 @@ export const CONFIG_PRESETS: Record<PresetId, ConfigPreset> = {
       "CODEX_API_KEY",
       "ANTHROPIC_API_KEY",
       "COPILOT_GITHUB_TOKEN",
+      "META_API_KEY",
     ],
   },
   

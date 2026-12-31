@@ -9,6 +9,7 @@ import { createCodexCliRunner } from "./codex-cli.js";
 import { createAntigravityCliRunner } from "./antigravity-cli.js";
 import { createClaudeCliRunner } from "./claude-cli.js";
 import { createCopilotCliRunner } from "./copilot-cli.js";
+import { createMuseCliRunner } from "./muse-cli.js";
 import { createOpenRouterRunner, createTokenRouterRunner } from "./llm.js";
 import { createGatewayRunner, type ExecutionModelGateway } from "./gateway.js";
 import {
@@ -38,6 +39,7 @@ export type AutoRunnerName =
   | "antigravity_cli"
   | "claude_cli"
   | "copilot_cli"
+  | "muse_cli"
   | "openrouter"
   | "tokenrouter";
 
@@ -98,6 +100,10 @@ export function copilotCliBin(): string {
   );
 }
 
+export function museCliBin(): string {
+  return process.env.IMEMORY_MUSE_CLI_BIN?.trim() || process.env.MUSE_CLI_BIN?.trim() || "muse";
+}
+
 /** True if `command` is an absolute/relative executable path or on PATH. */
 export async function commandExists(command: string): Promise<boolean> {
   const trimmed = command.trim();
@@ -146,6 +152,7 @@ export async function resolveAutoRunnerChainWithDiagnostics(
     antigravityBin?: string;
     claudeBin?: string;
     copilotBin?: string;
+    museBin?: string;
     openRouterKey?: string;
     tokenRouterKey?: string;
     llmApiKey?: string;
@@ -158,6 +165,7 @@ export async function resolveAutoRunnerChainWithDiagnostics(
   const antigravityBin = deps.antigravityBin ?? antigravityCliBin();
   const claudeBin = deps.claudeBin ?? claudeCliBin();
   const copilotBin = deps.copilotBin ?? copilotCliBin();
+  const museBin = deps.museBin ?? museCliBin();
   const openRouterKey =
     deps.openRouterKey ??
     (process.env.OPENROUTER_API_KEY?.trim() ||
@@ -257,6 +265,19 @@ export async function resolveAutoRunnerChainWithDiagnostics(
     });
   }
 
+  // muse_cli: requires muse binary on PATH
+  const museExists = await exists(museBin);
+  if (museExists) {
+    chain.push("muse_cli");
+    diagnostics.push({ runner: "muse_cli", available: true, reason: `binary found: ${museBin}` });
+  } else {
+    diagnostics.push({
+      runner: "muse_cli",
+      available: false,
+      reason: `binary not found: ${museBin}`,
+    });
+  }
+
   // openrouter: requires OPENROUTER_API_KEY or IMEMORY_OPENROUTER_API_KEY
   if (openRouterKey) {
     chain.push("openrouter");
@@ -312,6 +333,7 @@ export function formatRunnerDiagnostics(diagnostics: RunnerAvailabilityEntry[]):
  * 4. Antigravity CLI (`agy`) when the binary is available
  * 5. Claude Code CLI when the binary is available
  * 6. Copilot CLI when the binary is available
+ * 7. Muse CLI (`muse`) when the binary is available
  */
 export async function resolveAutoRunnerChain(
   deps: {
@@ -322,6 +344,7 @@ export async function resolveAutoRunnerChain(
     antigravityBin?: string;
     claudeBin?: string;
     copilotBin?: string;
+    museBin?: string;
     openRouterKey?: string;
     tokenRouterKey?: string;
   } = {},
@@ -483,6 +506,13 @@ export function createRunnerByName(
     });
   }
 
+  if (name === "muse_cli") {
+    return createMuseCliRunner({
+      command: museCliBin(),
+      model: override || safeConfiguredModel(process.env.IMEMORY_MUSE_MODEL),
+    });
+  }
+
   return createCursorSdkRunner({
     apiKey: cursorApiKey(),
     model: override || safeConfiguredModel(process.env.IMEMORY_CURSOR_MODEL),
@@ -617,6 +647,7 @@ export async function resolveRunnerAttempts(
     "antigravity_cli",
     "claude_cli",
     "copilot_cli",
+    "muse_cli",
     "kiro_cli",
     "kimi_cli",
     "openrouter",

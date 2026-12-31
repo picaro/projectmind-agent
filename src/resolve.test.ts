@@ -243,6 +243,7 @@ describe("llm_api gateway runner", () => {
       "antigravity_cli",
       "claude_cli",
       "copilot_cli",
+      "muse_cli",
     ]);
   });
 
