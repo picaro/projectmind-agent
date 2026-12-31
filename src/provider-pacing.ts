@@ -43,6 +43,7 @@ const PROVIDERS: ProviderName[] = [
   "antigravity_cli",
   "claude_cli",
   "copilot_cli",
+  "muse_cli",
   "openrouter",
   "tokenrouter",
   "llm_api",
@@ -59,6 +60,7 @@ const DEFAULT_MAX_RPM: Record<ProviderName, number> = {
   antigravity_cli: 6,
   claude_cli: 6,
   copilot_cli: 6,
+  muse_cli: 6,
   openrouter: 10,
   tokenrouter: 10,
   llm_api: 10,
@@ -127,6 +129,7 @@ export function loadPacingConfig(env: NodeJS.ProcessEnv = process.env): Provider
       ),
       claude_cli: parsePositiveInt(env.IMEMORY_CLAUDE_MAX_RPM, DEFAULT_MAX_RPM.claude_cli),
       copilot_cli: parsePositiveInt(env.IMEMORY_COPILOT_MAX_RPM, DEFAULT_MAX_RPM.copilot_cli),
+      muse_cli: parsePositiveInt(env.IMEMORY_MUSE_MAX_RPM, DEFAULT_MAX_RPM.muse_cli),
       openrouter: parsePositiveInt(env.IMEMORY_OPENROUTER_MAX_RPM, DEFAULT_MAX_RPM.openrouter),
       tokenrouter: parsePositiveInt(
         env.IMEMORY_TOKENROUTER_MAX_RPM,
@@ -217,6 +220,9 @@ export function authModeForRunner(
     const key =
       env.COPILOT_GITHUB_TOKEN?.trim() || env.GH_TOKEN?.trim() || env.GITHUB_TOKEN?.trim();
     return key ? "api_key" : "cli_login";
+  }
+  if (runner === "muse_cli") {
+    return env.META_API_KEY?.trim() ? "api_key" : "cli_login";
   }
   return "unknown";
 }

@@ -11,6 +11,7 @@ import {
   antigravityCliBin,
   claudeCliBin,
   copilotCliBin,
+  museCliBin,
   codexApiKey,
   claudeApiKey,
   copilotApiKey,
@@ -165,6 +166,15 @@ async function detectAvailableRunners(): Promise<RunnerAvailability[]> {
     });
   }
   
+  // muse_cli - requires muse binary
+  const museBin = museCliBin();
+  const museExists = await commandExists(museBin);
+  results.push({
+    runner: "muse_cli",
+    available: museExists,
+    reason: museExists ? `Found ${museBin} on PATH` : `${museBin} not found on PATH`,
+  });
+
   return results;
 }
 

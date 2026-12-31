@@ -29,6 +29,7 @@ vi.mock("./runners/resolve.js", () => ({
   antigravityCliBin: () => "agy",
   claudeCliBin: () => "claude",
   copilotCliBin: () => "copilot",
+  museCliBin: () => "muse",
 }));
 
 vi.mock("./runners/cursor-cli.js", () => ({

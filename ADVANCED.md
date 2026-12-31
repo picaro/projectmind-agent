@@ -4,13 +4,14 @@ Long-running **macOS / Windows / Ubuntu** CLI that:
 
 1. Heartbeats computer name + platform via `reportAgentHeartbeat` (Agents page), including local LLM usage counters
 2. Polls/claims **agent jobs** and implements tasks in an allowlisted local directory using:
-   - **Auto** (`auto`, default) — when the claim includes a ProjectMind `modelGateway` grant, `llm_api` first (server Azure/Google/etc.); else `CURSOR_API_KEY` → Cursor SDK; else Cursor CLI; else Codex CLI; else Antigravity CLI; else Claude CLI; else Copilot CLI (falls through on startup failures)
+   - **Auto** (`auto`, default) — when the claim includes a ProjectMind `modelGateway` grant, `llm_api` first (server Azure/Google/etc.); else `CURSOR_API_KEY` → Cursor SDK; else Cursor CLI; else Codex CLI; else Antigravity CLI; else Claude CLI; else Copilot CLI; else Muse CLI (falls through on startup failures)
    - **Cursor SDK** (`cursor_sdk`) — `@cursor/sdk` local agent
    - **Cursor CLI** (`cursor_cli`) — `agent` / Cursor Agent CLI (`-p --force --trust`)
    - **Codex CLI** (`codex_cli`) — `codex exec --json --sandbox workspace-write`
    - **Antigravity CLI** (`antigravity_cli`) — `agy -p … --dangerously-skip-permissions --mode accept-edits`
    - **Claude CLI** (`claude_cli`) — `claude -p … --output-format stream-json --dangerously-skip-permissions`
    - **Copilot CLI** (`copilot_cli`) — `copilot -p … --no-ask-user --allow-all`
+   - **Muse CLI** (`muse_cli`) — `muse exec --json --disable-approval` (OS sandbox stays on; `IMEMORY_MUSE_YOLO=1` to drop it)
    - **OpenRouter** (`openrouter`) — OpenRouter API with the cwd-scoped tool loop (explicit selection only; uses gateway when the claim grants it)
    - **TokenRouter** (`tokenrouter`) — TokenRouter API with the cwd-scoped tool loop (explicit selection only; uses gateway when the claim grants it)
    - **LLM API** (`llm_api`) — ProjectMind LLM gateway with cwd-scoped tools (requires claim-time `modelGateway`; no local provider key)
@@ -74,6 +75,7 @@ Or reuse keys from the repo root `.env`.
 | `CODEX_API_KEY` / `OPENAI_API_KEY`       | For `codex_cli` (or use `codex login`)                    |
 | `ANTHROPIC_API_KEY`                      | For `claude_cli` (or use `claude` login)                  |
 | `COPILOT_GITHUB_TOKEN` / `GH_TOKEN`      | For `copilot_cli` (or use `copilot` login)                |
+| `META_API_KEY`                           | For `muse_cli` (or use `muse login`)                      |
 | `OPENROUTER_API_KEY`                     | For agent jobs using the explicit `openrouter` runner (skipped when claim has gateway grant) |
 | `TOKENROUTER_API_KEY`                    | For agent jobs using the explicit `tokenrouter` runner (skipped when claim has gateway grant) |
 | *(none for `llm_api`)*                   | `llm_api` uses the claim-time ProjectMind gateway grant; Azure/Google/etc. keys stay on the server |
@@ -125,8 +127,9 @@ Install CLIs on PATH when using those runners:
 - Antigravity CLI: install `agy` (https://antigravity.google) and sign in once
 - Claude Code CLI: install `claude` (https://code.claude.com) and sign in once (or set `ANTHROPIC_API_KEY`)
 - Copilot CLI: install `copilot` (https://docs.github.com/en/copilot/how-tos/copilot-cli) and sign in once
+- Muse Code CLI: `curl -fsSL https://dev.meta.ai/install.sh | bash` → `muse`, then set `META_API_KEY` (or `muse login`)
 
-Override binaries with `IMEMORY_CURSOR_CLI_BIN` / `IMEMORY_CODEX_CLI_BIN` / `IMEMORY_ANTIGRAVITY_CLI_BIN` / `IMEMORY_CLAUDE_CLI_BIN` / `IMEMORY_COPILOT_CLI_BIN` if needed.
+Override binaries with `IMEMORY_CURSOR_CLI_BIN` / `IMEMORY_CODEX_CLI_BIN` / `IMEMORY_ANTIGRAVITY_CLI_BIN` / `IMEMORY_CLAUDE_CLI_BIN` / `IMEMORY_COPILOT_CLI_BIN` / `IMEMORY_MUSE_CLI_BIN` if needed.
 
 Paths outside the allowlist (including symlink escapes) are rejected.
 
